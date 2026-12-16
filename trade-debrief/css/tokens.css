@@ -1,3 +1,4 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 :root {
   color-scheme: dark;
   --bg: #0B0D11;
@@ -16,8 +17,10 @@
   --profit: #6FBF8E;
   --loss: #D9675F;
   --warn: #D8B35E;
+  --running: #6FA7D8;
   --profit-subtle: rgba(111, 191, 142, 0.14);
   --loss-subtle: rgba(217, 103, 95, 0.14);
+  --running-subtle: rgba(111, 167, 216, 0.14);
   --overlay: rgba(5, 6, 8, 0.6);
   --focus: var(--accent);
 
@@ -50,8 +53,10 @@
   --profit: #2E6A45;
   --loss: #A13F37;
   --warn: #7F6114;
+  --running: #2F6FA8;
   --profit-subtle: rgba(46, 106, 69, 0.12);
   --loss-subtle: rgba(161, 63, 55, 0.1);
+  --running-subtle: rgba(47, 111, 168, 0.12);
   --overlay: rgba(20, 22, 27, 0.32);
   --focus: var(--accent);
 }

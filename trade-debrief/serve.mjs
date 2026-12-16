@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(process.argv[2] || __dirname);
-const port = Number(process.env.PORT || process.argv[3] || 8765);
 const host = '127.0.0.1';
+const explicitPort = process.env.PORT || process.argv[3];
+const defaultPort = 8765;
+const requestedPort = Number(explicitPort || defaultPort);
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -26,22 +29,33 @@ const MIME = {
   '.txt': 'text/plain; charset=utf-8'
 };
 
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
-  console.error(`invalid port: ${process.env.PORT || process.argv[3] || 8765}`);
+function isValidPort(p) {
+  return Number.isInteger(p) && p >= 1 && p <= 65535;
+}
+if (!isValidPort(requestedPort)) {
+  console.error(`invalid port: ${explicitPort || defaultPort}`);
   process.exit(1);
 }
 if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
   console.error(`root not found: ${root}`);
   process.exit(1);
 }
+const rootReal = fs.realpathSync(root);
 
 function safePath(urlPath) {
   let p;
   try { p = decodeURIComponent(urlPath); } catch { return null; }
   if (p.includes('\0')) return null;
   if (p.endsWith('/')) p += 'index.html';
-  const file = path.resolve(root, '.' + p);
-  if (file !== root && !file.startsWith(root + path.sep)) return null;
+  const file = path.resolve(rootReal, '.' + p);
+  if (file !== rootReal && !file.startsWith(rootReal + path.sep)) return null;
+  try {
+    const real = fs.realpathSync(file);
+    if (real !== rootReal && !real.startsWith(rootReal + path.sep)) return null;
+  } catch (err) {
+    // let stat() handle not-found; reject other resolution errors
+    if (!err || err.code !== 'ENOENT') return null;
+  }
   return file;
 }
 
@@ -53,7 +67,9 @@ const server = http.createServer((req, res) => {
       res.end('method not allowed');
       return;
     }
-    const u = new URL(req.url || '/', `http://${host}:${port}`);
+    const addr = server.address();
+    const activePort = addr && typeof addr === 'object' ? addr.port : requestedPort;
+    const u = new URL(req.url || '/', `http://${host}:${activePort}`);
     const file = safePath(u.pathname);
     if (!file) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
@@ -71,7 +87,10 @@ const server = http.createServer((req, res) => {
         'content-type': type,
         'content-length': st.size,
         'cache-control': 'no-cache',
-        'x-content-type-options': 'nosniff'
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'cross-origin-opener-policy': 'same-origin',
+        'cross-origin-resource-policy': 'same-origin'
       });
       if (method === 'HEAD') { res.end(); return; }
       const stream = fs.createReadStream(file);
@@ -92,14 +111,35 @@ const server = http.createServer((req, res) => {
 server.on('clientError', (_err, socket) => {
   try { socket.end('HTTP/1.1 400 Bad Request\r\n\r\n'); } catch { try { socket.destroy(); } catch {} }
 });
-server.on('error', (err) => {
-  if (err && err.code === 'EADDRINUSE') {
-    console.error(`port ${port} is already in use. stop it with: lsof -ti tcp:${port} | xargs kill -9`);
+function listen(port, allowFallback) {
+  const onError = (err) => {
+    server.off('listening', onListening);
+    if (allowFallback && err && err.code === 'EADDRINUSE') {
+      const fallback = port + 1;
+      if (isValidPort(fallback)) {
+        console.warn(`[serve] port ${port} in use, trying ${fallback}`);
+        listen(fallback, false);
+        return;
+      }
+    }
+    if (err && err.code === 'EADDRINUSE') {
+      console.error(`port ${port} is already in use. stop it with: lsof -ti tcp:${port} | xargs kill -9`);
+      process.exit(1);
+    }
+    console.error('[serve] fatal:', err && err.message ? err.message : err);
     process.exit(1);
-  }
-  console.error('[serve] fatal:', err && err.message ? err.message : err);
-  process.exit(1);
-});
+  };
+  const onListening = () => {
+    server.off('error', onError);
+    const addr = server.address();
+    const actualPort = addr && typeof addr === 'object' ? addr.port : port;
+    console.log(`trade-debrief up at http://${host}:${actualPort}/`);
+    console.log(`root: ${root}`);
+  };
+  server.once('error', onError);
+  server.once('listening', onListening);
+  server.listen(port, host);
+}
 
 function shutdown(signal) {
   console.log(`\n[serve] ${signal} received, shutting down`);
@@ -111,7 +151,4 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('uncaughtException', (err) => { console.error('[serve] uncaught exception:', err); });
 process.on('unhandledRejection', (err) => { console.error('[serve] unhandled rejection:', err); });
 
-server.listen(port, host, () => {
-  console.log(`trade-debrief up at http://${host}:${port}/`);
-  console.log(`root: ${root}`);
-});
+listen(requestedPort, !explicitPort);

@@ -1,3 +1,4 @@
+<!-- Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -5,11 +6,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0B0D11">
-  <meta name="apple-mobile-web-app-title" content="Trade Debrief">
+  <meta name="apple-mobile-web-app-title" content="">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <title>Trade Debrief</title>
-  <link rel="manifest" href="./manifest.webmanifest">
-  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon.png">
+  <meta name="build-id" content="">
+  <meta property="og:site_name" content="">
+  <meta property="og:title" content="">
+  <meta property="og:description" content="">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="">
+  <meta name="twitter:description" content="">
+  <title></title>
+  <link rel="icon" href="data:,">
+  <link rel="manifest" href="./manifest.webmanifest?v=26">
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon-v26.png">
   <script>
     (function () {
       try {
@@ -22,7 +31,9 @@
         document.documentElement.dataset.themePreference = t;
         var m = document.querySelector('meta[name="theme-color"]');
         if (m) m.setAttribute('content', resolved === 'light' ? '#F4F5F7' : '#0B0D11');
-      } catch (e) {}
+      } catch (e) {
+        window.__debriefLocalStorageError = true;
+      }
     })();
   </script>
   <link rel="preload" href="./assets/fonts/JetBrainsMono-latin-400.woff2" as="font" type="font/woff2" crossorigin>
@@ -67,9 +78,18 @@
       <span class="status-item" id="statusAccount">account: all</span>
       <span class="status-item" id="statusBackup">last backup: never</span>
       <span class="status-item" id="statusTheme">theme: dark</span>
+      <button type="button" class="status-item brand-footer" id="brandFooter"></button>
     </footer>
   </div>
   <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+  <div class="splash" id="splash" aria-hidden="true">
+    <div class="splash-inner">
+      <div class="splash-mark" aria-hidden="true">TD</div>
+      <div class="splash-wordmark">
+        <div class="splash-name">trade debrief</div>
+      </div>
+    </div>
+  </div>
   <script type="module" src="./js/app.js"></script>
   <script>
     if (location.protocol === 'file:') {

@@ -1,12 +1,16 @@
-import { getSettings, setSetting, putSettings, getRules, saveRules, getTags, saveTagList, getAllTrades, clearTrades, getAccounts, putAccount, getTransactions, putTransaction, deleteTransaction, getRates, putRate } from '../db.js';
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
+import { getSettings, setSetting, putSettings, getRules, saveRules, getTags, saveTagList, getAllTrades, clearTrades, getAccounts, putAccount, getTransactions, putTransaction, deleteTransaction, getRates, putRate, getMeta } from '../db.js';
 import { isTradeClosed, accountStats } from '../calc.js';
 import { ISO_CURRENCIES, fetchRatesForPairs, rateKey, normalizeCurrency } from '../rates.js';
 import { renderPage, toast, confirmInline } from '../ui.js';
-import { escapeHtml, uid, fmtMoneyCurrency, localDayKey, todayISO } from '../utils.js';
+import { escapeHtml, uid, fmtMoneyCurrency, localDayKey, todayISO, fmtDate, isBackupStale } from '../utils.js';
 import { applyTheme } from '../theme.js';
 import { exportJSON, importJSONFile, exportTradesCSV } from '../backup.js';
 import { detectLegacyData, importLegacyData, markLegacyImportDone } from '../migrate-legacy.js';
 import { syncDealsJson } from '../import/sync.js';
+import { appName } from '../brand.js';
+import { openAbout } from '../about.js';
+import { getStorageEstimate, formatBytes, warnIfStorageHigh } from '../storage.js';
 
 function settingsRow(label, desc, controlHtml) {
   return `<div class="settings-row">
@@ -39,9 +43,11 @@ function currencyDatalist(id='currencyList') {
 }
 
 export async function renderSettings(container) {
-  const [settings, rules, tags, trades, legacy, accounts, transactions, rates] = await Promise.all([
-    getSettings(), getRules(), getTags(), getAllTrades(), detectLegacyData(), getAccounts(), getTransactions(), getRates()
+  const [settings, rules, tags, trades, legacy, accounts, transactions, rates, lastBackupAt, lastBackupTradeCount, storageEstimate] = await Promise.all([
+    getSettings(), getRules(), getTags(), getAllTrades(), detectLegacyData(), getAccounts(), getTransactions(), getRates(), getMeta('lastBackupAt'), getMeta('lastBackupTradeCount'), getStorageEstimate()
   ]);
+  void warnIfStorageHigh(storageEstimate);
+  const backupStale = isBackupStale({ tradesCount: trades.length, lastBackupAt, lastBackupTradeCount });
   let localRules = rules.slice();
   let setups = (tags.setups || []).slice();
   let mistakes = (tags.mistakes || []).slice();
@@ -58,12 +64,13 @@ export async function renderSettings(container) {
     </div>
 
     <section class="card card-pad" data-reveal>
-      <div class="card-header"><div><h2 class="card-title">about</h2><p class="card-meta">trade debrief — local-only trading journal.</p></div></div>
+      <div class="card-header"><div><h2 class="card-title">about</h2><p class="card-meta">${escapeHtml(appName)} — local-only trading journal.</p></div><button type="button" class="btn btn-ghost btn-sm" id="openAbout">details</button></div>
       <div class="field-hint">Data is stored locally in this browser (IndexedDB). Export JSON backups to move or protect data.</div>
     </section>
 
     <section class="card card-pad section-gap" data-reveal>
       <div class="card-header"><div><h2 class="card-title">preferences</h2><p class="card-meta">applied immediately.</p></div></div>
+      ${settingsRow('display name', 'shown as your welcome greeting on the dashboard. leave empty to use a generic welcome.', `<input class="input" id="displayName" maxlength="32" value="${escapeHtml(settings.displayName || '')}" placeholder="e.g. ibrahim">`)}
       ${settingsRow('theme', 'choose system, dark, or light appearance.', `
         <select class="select" id="themeSelect">
           <option value="system" ${settings.theme === 'system' ? 'selected' : ''}>system</option>
@@ -72,7 +79,7 @@ export async function renderSettings(container) {
         </select>`)}
       ${settingsRow('base currency', 'used for combined all-accounts figures. changing this recomputes converted figures only; stored trades stay native.', `
         <select class="select" id="baseCurrency">${currencyOptions(baseCurrency)}</select>`)}
-      ${settingsRow('default pair', 'used when creating a new trade.', `<input class="input input-mono" id="defaultPair" value="${escapeHtml(settings.defaultPair || 'XAUUSD')}">`)}
+      ${settingsRow('default pair', 'used when creating a new trade.', `<select class="select input-mono" id="defaultPair">${['BTCUSD','XAUUSD','XAGUSD'].map((p)=>`<option value="${p}" ${String(settings.defaultPair||'XAUUSD').toUpperCase()===p?'selected':''}>${p}</option>`).join('')}</select><div class="field-hint">contract sizes: BTCUSD=1, XAUUSD=100, XAGUSD=5000</div>`)}
       ${settingsRow('default lot size', 'used when creating a new trade.', `<input class="input input-mono" id="defaultLotSize" type="number" step="0.01" min="0" value="${escapeHtml(settings.defaultLotSize ?? 0.1)}">`)}
       ${settingsRow('broker server offset (hours)', 'used for mt5 report timestamps and session auto-detection. example: gmt+2 = 2, gmt+3 = 3.', `<input class="input input-mono" id="brokerOffsetHours" type="number" step="0.5" value="${escapeHtml(settings.brokerOffsetHours ?? 0)}">`)}
       <div class="form-actions" style="padding-top:16px;margin-top:8px"><button type="button" class="btn" id="savePrefs">save preferences</button></div>
@@ -174,6 +181,16 @@ export async function renderSettings(container) {
 
     <section class="card card-pad section-gap" data-reveal>
       <div class="card-header"><div><h2 class="card-title">data</h2><p class="card-meta">export regularly. json is the backup source of truth.</p></div></div>
+      ${settingsRow('storage used', 'estimated local storage for this browser and origin.', `
+        <div class="settings-desc">
+          ${storageEstimate ? `${escapeHtml(formatBytes(storageEstimate.usage))} / ${escapeHtml(formatBytes(storageEstimate.quota))} · ${storageEstimate.percent}%` : 'unavailable'}
+          ${storageEstimate && storageEstimate.ratio >= 0.8 ? '<span class="pill pill-warn">nearly full</span>' : ''}
+        </div>`)}
+      ${settingsRow('last backup', `json backups include settings and trading data.${backupStale ? ' backup recommended.' : ''}`, `
+        <div class="settings-desc">
+          ${lastBackupAt ? fmtDate(lastBackupAt) : 'never'}${Number.isFinite(Number(lastBackupTradeCount)) ? ` · ${Number(lastBackupTradeCount)} trade${Number(lastBackupTradeCount) === 1 ? '' : 's'} at backup` : ''}
+          ${backupStale ? '<span class="pill pill-warn">backup recommended</span>' : ''}
+        </div>`)}
       ${settingsRow('export json', 'includes trades, rules, tags, settings, accounts, transactions, and rates. screenshots can be included or omitted.', `
         <div class="row" style="justify-content:flex-end">
           <button type="button" class="btn btn-sm" id="exportJson">export with images</button>
@@ -241,22 +258,35 @@ export async function renderSettings(container) {
 
   const root = container;
 
+  root.querySelector('#openAbout').addEventListener('click', openAbout);
+
   root.querySelector('#themeSelect').addEventListener('change', (e) => {
     applyTheme(e.target.value, true);
   });
 
   root.querySelector('#savePrefs').addEventListener('click', async () => {
-    const pair = root.querySelector('#defaultPair').value.trim().toUpperCase() || 'XAUUSD';
-    const lot = Number(root.querySelector('#defaultLotSize').value);
-    const offset = Number(root.querySelector('#brokerOffsetHours').value);
-    const base = String(root.querySelector('#baseCurrency').value || 'GBP').toUpperCase();
-    await setSetting('defaultPair', pair);
-    await setSetting('defaultLotSize', Number.isFinite(lot) && lot > 0 ? lot : 0.1);
-    await setSetting('brokerOffsetHours', Number.isFinite(offset) ? offset : 0);
-    await setSetting('baseCurrency', base);
-    applyTheme(root.querySelector('#themeSelect').value, true);
-    toast('preferences saved.');
-    renderSettings(container);
+    try {
+      const displayName = String(root.querySelector('#displayName').value || '').trim().slice(0, 32);
+      const pair = root.querySelector('#defaultPair').value.trim().toUpperCase() || 'XAUUSD';
+      const lot = Number(root.querySelector('#defaultLotSize').value);
+      const offset = Number(root.querySelector('#brokerOffsetHours').value);
+      const base = String(root.querySelector('#baseCurrency').value || 'GBP').toUpperCase();
+      const theme = root.querySelector('#themeSelect').value;
+      await putSettings({
+        displayName,
+        ...(displayName ? { welcomeSeen: true } : {}),
+        defaultPair: pair,
+        defaultLotSize: Number.isFinite(lot) && lot > 0 ? lot : 0.1,
+        brokerOffsetHours: Number.isFinite(offset) ? offset : 0,
+        baseCurrency: base
+      });
+      applyTheme(theme, true);
+      toast('preferences saved.');
+      renderSettings(container);
+    } catch (err) {
+      console.error(err);
+      toast(`could not save preferences: ${err?.message || err}`, { error: true, timeout: 4200 });
+    }
   });
 
   // Accounts
@@ -436,7 +466,7 @@ export async function renderSettings(container) {
       const currencies = [...new Set(accounts.map((a) => String(a.currency || 'USD').toUpperCase()).filter((c) => c && c !== base))];
       // needed dates: trade close dates, transaction dates, and today for current balance
       const dates = [...new Set([
-        ...trades.filter(isTradeClosed).map((t) => localDayKey(t.date)),
+        ...trades.filter(isTradeClosed).map((t) => localDayKey(t.closedAt || t.date)),
         ...transactions.map((t) => localDayKey(t.timestamp)),
         todayISO()
       ].filter(Boolean))].sort();
@@ -464,15 +494,32 @@ export async function renderSettings(container) {
 
   // Data
   root.querySelector('#exportJson').addEventListener('click', async () => {
-    const count = await exportJSON({ includeImages: true });
-    toast(`exported ${count} trades.`);
+    try {
+      const count = await exportJSON({ includeImages: true });
+      toast(`exported ${count} trades.`);
+      renderSettings(container);
+    } catch (err) {
+      console.error(err);
+      toast(`export failed: ${err?.message || err}`, { error: true, timeout: 4200 });
+    }
   });
   root.querySelector('#exportJsonNoImages').addEventListener('click', async () => {
-    const count = await exportJSON({ includeImages: false });
-    toast(`exported ${count} trades without images.`);
+    try {
+      const count = await exportJSON({ includeImages: false });
+      toast(`exported ${count} trades without images.`);
+      renderSettings(container);
+    } catch (err) {
+      console.error(err);
+      toast(`export failed: ${err?.message || err}`, { error: true, timeout: 4200 });
+    }
   });
   root.querySelector('#exportCsv').addEventListener('click', async () => {
-    exportTradesCSV(await getAllTrades());
+    try {
+      exportTradesCSV(await getAllTrades());
+    } catch (err) {
+      console.error(err);
+      toast(`csv export failed: ${err?.message || err}`, { error: true, timeout: 4200 });
+    }
   });
   root.querySelector('#importJson').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];

@@ -1,12 +1,11 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 import { getAllTrades, bulkPutTrades } from '../db.js';
-import { normalizeTrade } from '../calc.js';
-import { parseNum, uid } from '../utils.js';
+import { normalizeTrade, contractSizeForPair, normalizeInstrumentPair } from '../calc.js';
+import { parseNum, uid, parseDateValue } from '../utils.js';
 
 function parseDate(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (!Number.isNaN(d.getTime())) return d.toISOString();
-  return null;
+  const d = parseDateValue(value);
+  return d ? d.toISOString() : null;
 }
 
 function normDirection(value) {
@@ -49,7 +48,7 @@ export async function syncDealsJson(url = './deals.json', settings = {}) {
       notes: String(d.comment || d.note || d.notes || ''),
       source: String(d.source || 'MT5 sync'),
       sourceTicket: d.ticket != null ? String(d.ticket) : '',
-      contractSize: settings.contractSize ?? 100,
+      contractSize: contractSizeForPair(normalizeInstrumentPair(String(d.symbol || d.sym || d.pair || '').toUpperCase()), parseNum(d.contractSize) ?? 100),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     }, settings);

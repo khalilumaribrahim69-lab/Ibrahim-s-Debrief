@@ -1,9 +1,40 @@
-import { parseNum, roundCents, localDayKey } from './utils.js';
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
+import { parseNum, roundCents, localDayKey, parseDateValue } from './utils.js';
 import { convertAmount } from './rates.js';
 
+export const INSTRUMENTS = [
+  { value: 'BTCUSD', label: 'BTCUSD', contractSize: 1 },
+  { value: 'XAUUSD', label: 'XAUUSD', contractSize: 100 },
+  { value: 'XAGUSD', label: 'XAGUSD', contractSize: 5000 }
+];
+
+const INSTRUMENT_BY_VALUE = new Map(INSTRUMENTS.map((i) => [i.value, i]));
+
+export function normalizeInstrumentPair(value) {
+  const raw = String(value || '').trim().toUpperCase();
+  if (!raw) return '';
+  if (INSTRUMENT_BY_VALUE.has(raw)) return raw;
+  if (raw === 'BTC' || raw === 'BTC/USD' || raw.startsWith('BTCUSD')) return 'BTCUSD';
+  if (raw === 'XAU' || raw === 'GOLD' || raw === 'XAU/USD' || raw.startsWith('XAUUSD')) return 'XAUUSD';
+  if (raw === 'XAG' || raw === 'SILVER' || raw === 'XAG/USD' || raw.startsWith('XAGUSD')) return 'XAGUSD';
+  return raw;
+}
+
+export function contractSizeForPair(pair, fallback = 100) {
+  const normalized = normalizeInstrumentPair(pair);
+  const inst = INSTRUMENT_BY_VALUE.get(normalized);
+  if (inst) return inst.contractSize;
+  const n = parseNum(fallback);
+  return n !== null && n > 0 ? n : 100;
+}
+
+export function isSupportedInstrument(pair) {
+  return INSTRUMENT_BY_VALUE.has(normalizeInstrumentPair(pair));
+}
+
 export function detectSession(date, brokerOffsetHours = 0) {
-  const d = date instanceof Date ? date : new Date(date);
-  if (Number.isNaN(d.getTime())) return 'London';
+  const d = parseDateValue(date);
+  if (!d) return 'London';
   const hour = (d.getUTCHours() + Number(brokerOffsetHours || 0) + 24) % 24;
   if (hour >= 0 && hour < 7) return 'Asian';
   if (hour >= 7 && hour < 12) return 'London';
@@ -49,21 +80,57 @@ export function calcRiskPct(riskAmount, balanceAtEntry) {
 }
 
 export function isTradeClosed(trade) {
-  return trade && trade.exit !== null && trade.exit !== undefined && trade.exit !== '' && Number.isFinite(Number(trade.pnl));
+  return trade && trade.exit !== null && trade.exit !== undefined && trade.exit !== '';
+}
+
+export function isTradeOpen(trade) {
+  return !!trade && !isTradeClosed(trade);
+}
+
+export function tradeClosedAt(trade) {
+  if (!trade) return null;
+  if (isTradeClosed(trade)) return trade.closedAt || trade.date || trade.createdAt || null;
+  return null;
 }
 
 export function tradeDayKey(trade) {
-  return localDayKey(trade?.date);
+  const d = isTradeClosed(trade) ? (trade.closedAt || trade.date || trade?.createdAt) : (trade?.date || trade?.createdAt);
+  return localDayKey(d);
+}
+
+export function isTradeRunningOnDay(trade, dayStr, todayStr = localDayKey(new Date())) {
+  if (!trade || !dayStr) return false;
+  if (dayStr > todayStr) return false;
+  const openDay = localDayKey(trade.date);
+  if (!openDay || dayStr < openDay) return false;
+  const closeDay = isTradeClosed(trade) ? localDayKey(tradeClosedAt(trade)) : null;
+  if (closeDay && dayStr >= closeDay) return false;
+  return true;
+}
+
+export function holdDays(trade, now = new Date()) {
+  const open = parseDateValue(trade?.date || trade?.createdAt);
+  if (!open) return null;
+  const end = isTradeClosed(trade) ? (parseDateValue(trade.closedAt || trade.date || trade.createdAt) || now) : now;
+  if (!end) return null;
+  const startDay = new Date(open.getFullYear(), open.getMonth(), open.getDate());
+  const endDay = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+  const diff = Math.round((endDay - startDay) / 86400000);
+  return Math.max(1, diff + 1);
 }
 
 function toTs(value) {
-  const t = new Date(value).getTime();
-  return Number.isFinite(t) ? t : NaN;
+  const d = parseDateValue(value);
+  return d ? d.getTime() : NaN;
+}
+
+function closeTs(trade) {
+  return toTs(trade?.closedAt || trade?.date || trade?.createdAt);
 }
 
 export function realizedPnlForAccount(trades, accountId, beforeTs = Infinity) {
   return roundCents(trades
-    .filter((t) => String(t.accountId || '') === String(accountId) && isTradeClosed(t) && toTs(t.date) < beforeTs)
+    .filter((t) => String(t.accountId || '') === String(accountId) && isTradeClosed(t) && closeTs(t) < beforeTs)
     .reduce((s, t) => s + Number(t.pnl || 0), 0)) ?? 0;
 }
 
@@ -118,14 +185,22 @@ export function suggestedLotSize({ balanceAtEntry: bal, riskPerTradePct, entry, 
 
 export function normalizeTrade(input, settings = {}, account = null, context = {}) {
   const trade = { ...input };
-  trade.pair = String(trade.pair || settings.defaultPair || 'XAUUSD').trim().toUpperCase();
+  const normalizedPair = normalizeInstrumentPair(trade.pair || settings.defaultPair || 'XAUUSD');
+  trade.pair = normalizedPair || 'XAUUSD';
   trade.direction = trade.direction === 'Short' ? 'Short' : 'Long';
   trade.lotSize = parseNum(trade.lotSize);
   trade.entry = parseNum(trade.entry);
   trade.stopLoss = parseNum(trade.stopLoss);
   trade.takeProfit = parseNum(trade.takeProfit);
   trade.exit = parseNum(trade.exit);
-  trade.contractSize = parseNum(trade.contractSize ?? settings.contractSize ?? 100);
+  const explicitContract = parseNum(trade.contractSize ?? input?.contractSize);
+  const mapped = contractSizeForPair(trade.pair, NaN);
+  const supported = isSupportedInstrument(trade.pair);
+  trade.contractSize = supported && Number.isFinite(mapped)
+    ? mapped
+    : (explicitContract !== null && explicitContract > 0
+      ? explicitContract
+      : (Number.isFinite(mapped) ? mapped : (parseNum(settings.contractSize) ?? 100)));
   const computedPnl = calcPnl(trade);
   const explicitPnl = parseNum(trade.pnl);
   const hasExit = trade.exit !== null && trade.exit !== undefined && trade.exit !== '';
@@ -133,6 +208,7 @@ export function normalizeTrade(input, settings = {}, account = null, context = {
   const computedR = calcR(trade);
   const explicitR = parseNum(trade.rMultiple);
   trade.rMultiple = hasExit ? (explicitR !== null ? explicitR : computedR) : null;
+  trade.closedAt = hasExit ? (trade.closedAt || trade.date || trade.createdAt || null) : null;
   trade.mistakes = Array.isArray(trade.mistakes) ? trade.mistakes.filter(Boolean) : [];
   trade.emotions = Array.isArray(trade.emotions) ? trade.emotions.filter(Boolean) : [];
   trade.ruleViolations = Array.isArray(trade.ruleViolations) ? trade.ruleViolations.filter(Boolean) : [];
@@ -177,6 +253,8 @@ export function accountStats({ account, trades, transactions, rates, baseCurrenc
   const profitFactor = grossLossAbs > 0 ? grossProfit / grossLossAbs : (grossProfit > 0 ? Infinity : null);
   const rVals = closed.map((t)=>Number(t.rMultiple)).filter(Number.isFinite);
   const avgR = rVals.length ? rVals.reduce((a,b)=>a+b,0)/rVals.length : null;
+  const holds = closed.map((t)=>holdDays(t)).filter(Number.isFinite);
+  const avgHoldDays = holds.length ? holds.reduce((a,b)=>a+b,0)/holds.length : null;
   const riskPcts = closed.map((t)=>Number(t.riskPct)).filter(Number.isFinite);
   const avgRiskPct = riskPcts.length ? riskPcts.reduce((a,b)=>a+b,0)/riskPcts.length : null;
   const maxRiskPct = riskPcts.length ? Math.max(...riskPcts) : null;
@@ -194,7 +272,7 @@ export function accountStats({ account, trades, transactions, rates, baseCurrenc
   // realized converted by trade close local date
   let realizedConv = 0; let realizedConvMissing = false;
   for (const t of closed) {
-    const v = conv(Number(t.pnl||0), localDayKey(t.date));
+    const v = conv(Number(t.pnl||0), localDayKey(t.closedAt || t.date));
     if (v === null) realizedConvMissing = true; else realizedConv += v;
   }
   realizedConv = realizedConvMissing ? null : roundCents(realizedConv);
@@ -205,24 +283,47 @@ export function accountStats({ account, trades, transactions, rates, baseCurrenc
     const v = conv(curBalNative, latestDate);
     currentConv = v === null ? null : roundCents(v);
   }
-  // daily loss breach (native) by local day
+  // daily loss breach (native) by local close day
   const maxDailyLossPct = parseNum(account.maxDailyLossPct);
   const dayLossBreaches = new Set();
   if (Number.isFinite(maxDailyLossPct) && maxDailyLossPct > 0) {
     const byDay = new Map();
     for (const t of closed) {
-      const day = localDayKey(t.date); if (!day) continue;
+      const day = localDayKey(t.closedAt || t.date); if (!day) continue;
       byDay.set(day, (byDay.get(day)||0) + Number(t.pnl||0));
     }
     for (const [day, pnl] of byDay.entries()) {
       // balance at start of day approximation: starting + prior realized + cashflows before day start
-      const dayStartTs = new Date(day+'T00:00:00').getTime();
-      const balStart = balanceAtEntry({ account, trades, transactions, entryDate: new Date(dayStartTs).toISOString() });
+      const dayStart = parseDateValue(`${day}T00:00:00`);
+      if (!dayStart) continue;
+      const balStart = balanceAtEntry({ account, trades, transactions, entryDate: dayStart.toISOString() });
       if (Number.isFinite(balStart) && balStart > 0) {
         const lossPct = pnl < 0 ? (Math.abs(pnl) / balStart) * 100 : 0;
         if (lossPct > maxDailyLossPct + 1e-9) dayLossBreaches.add(day);
       }
     }
   }
-  return { accountId: account.id, currency: from, tradeCount: closed.length, openCount, realizedNative, realizedConv, realizedConvMissing, currentBalanceNative: curBalNative, currentBalanceConv: currentConv, winRate, profitFactor, avgR, avgRiskPct, maxRiskPct, riskBreaches, dayLossBreaches: [...dayLossBreaches], missingConversions: missing };
+  return { accountId: account.id, currency: from, tradeCount: closed.length, openCount, realizedNative, realizedConv, realizedConvMissing, currentBalanceNative: curBalNative, currentBalanceConv: currentConv, winRate, profitFactor, avgR, avgHoldDays, avgRiskPct, maxRiskPct, riskBreaches, dayLossBreaches: [...dayLossBreaches], missingConversions: missing };
+}
+
+export function normalizeDebrief(debrief) {
+  const src = debrief && typeof debrief === 'object' ? debrief : {};
+  return {
+    planVsExecution: String(src.planVsExecution || '').trim().slice(0, 2000),
+    lesson: String(src.lesson || '').trim().slice(0, 2000),
+    nextFix: String(src.nextFix || '').trim().slice(0, 2000)
+  };
+}
+
+export function hasDebriefContent(trade) {
+  const d = normalizeDebrief(trade?.debrief);
+  return !!(d.planVsExecution || d.lesson || d.nextFix);
+}
+
+export function isDebriefed(trade) {
+  return hasDebriefContent(trade);
+}
+
+export function needsDebrief(trade) {
+  return isTradeClosed(trade) && !isDebriefed(trade);
 }

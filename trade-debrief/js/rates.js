@@ -1,3 +1,4 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 // Rates: Frankfurter (ECB reference). No API key. Network only when user clicks update.
 // Docs checked: https://frankfurter.dev/ (endpoints: /latest, /YYYY-MM-DD, base/symbols params)
 

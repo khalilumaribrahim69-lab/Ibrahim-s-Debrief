@@ -1,10 +1,93 @@
-import { uid } from './utils.js';
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
+import { uid, parseDateValue } from './utils.js';
+import { normalizeInstrumentPair, contractSizeForPair, isSupportedInstrument } from './calc.js';
 
-// Keep original IndexedDB name to avoid orphaning existing local data. Do not rename.
 const DB_NAME = 'ibrahims-debrief';
 const DB_VERSION = 3;
+const SCHEMA_VERSION = 5;
 function notifyDataChanged() {
   try { window.dispatchEvent(new CustomEvent('debrief:data-changed')); } catch {}
+}
+
+function hasExitValue(trade) {
+  return trade.exit !== null && trade.exit !== undefined && trade.exit !== '';
+}
+
+function debriefDatePart(trade) {
+  if (!hasExitValue(trade)) return '';
+  const d = parseDateValue(trade.closedAt || trade.date || trade.createdAt || trade.updatedAt);
+  if (!d) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+}
+
+function normalizeTradeRecord(trade) {
+  if (!trade || typeof trade !== 'object') return trade;
+  const t = { ...trade };
+  const normalizedPair = normalizeInstrumentPair(t.pair || '');
+  if (normalizedPair) t.pair = normalizedPair;
+  if (isSupportedInstrument(t.pair)) {
+    const mapped = contractSizeForPair(t.pair, NaN);
+    const current = Number(t.contractSize);
+    if (Number.isFinite(mapped)) {
+      // Backfill missing/legacy wrong contract sizes for supported instruments.
+      // Do not touch stored pnl/rMultiple/debriefId/closedAt.
+      if (!Number.isFinite(current) || current <= 0 || (t.pair === 'XAGUSD' && current === 100) || (t.pair === 'BTCUSD' && current === 100)) {
+        t.contractSize = mapped;
+      }
+    }
+  }
+  if (hasExitValue(t)) {
+    if (t.closedAt === undefined || t.closedAt === null || t.closedAt === '') t.closedAt = t.date || t.createdAt || t.updatedAt || null;
+  } else {
+    t.closedAt = null;
+    delete t.debriefId;
+    if (t.exit === '') t.exit = null;
+    if (t.pnl === '') t.pnl = null;
+    if (t.rMultiple === '') t.rMultiple = null;
+  }
+  const screenshots = t.screenshots && typeof t.screenshots === 'object' ? t.screenshots : {};
+  t.screenshots = { before: screenshots.before || null, after: screenshots.after || null };
+  return t;
+}
+
+async function loadUsedDebriefIds(store) {
+  const items = await req(store.getAll());
+  const used = new Set();
+  for (const item of items) {
+    const id = String(item?.debriefId || '').trim();
+    if (id) used.add(id);
+  }
+  return used;
+}
+
+function assignDebriefId(trade, usedIds) {
+  const record = normalizeTradeRecord(trade);
+  if (!hasExitValue(record)) return record;
+  const existing = String(record.debriefId || '').trim();
+  if (existing) {
+    record.debriefId = existing;
+    usedIds.add(existing);
+    return record;
+  }
+  const datePart = debriefDatePart(record);
+  if (!datePart) return record;
+  const prefix = `TD-${datePart}-`;
+  let maxN = 0;
+  for (const id of usedIds) {
+    if (!id.startsWith(prefix)) continue;
+    const n = Number(id.slice(prefix.length));
+    if (Number.isInteger(n) && n > maxN) maxN = n;
+  }
+  let n = maxN + 1;
+  let candidate = `${prefix}${String(n).padStart(2, '0')}`;
+  while (usedIds.has(candidate)) {
+    n += 1;
+    candidate = `${prefix}${String(n).padStart(2, '0')}`;
+  }
+  record.debriefId = candidate;
+  usedIds.add(candidate);
+  return record;
 }
 
 const DEFAULT_SETTINGS = {
@@ -16,7 +99,9 @@ const DEFAULT_SETTINGS = {
   lastLegacyImportAt: null,
   activeAccountId: null,
   baseCurrency: 'GBP',
-  ratesLastUpdatedAt: null
+  ratesLastUpdatedAt: null,
+  displayName: '',
+  welcomeSeen: false
 };
 
 const DEFAULT_RULES = [
@@ -140,8 +225,7 @@ function openDB() {
       const db = request.result;
       db.onversionchange = () => { try { db.close(); } catch {} };
       try {
-        await seedDefaults(db);
-        await migrateV3(db);
+        await migrateSchema(db);
         done(resolve, db);
       } catch (err) {
         done(reject, err);
@@ -150,6 +234,89 @@ function openDB() {
     request.onerror = () => done(reject, request.error || new Error('IndexedDB open failed'));
   });
   return dbPromise;
+}
+
+async function readMetaValue(db, key) {
+  const tx = db.transaction('meta', 'readonly');
+  const row = await req(tx.objectStore('meta').get(key));
+  await txDone(tx);
+  return row ? row.value : null;
+}
+
+async function writeMetaValue(db, key, value) {
+  const tx = db.transaction('meta', 'readwrite');
+  await req(tx.objectStore('meta').put({ key, value }));
+  await txDone(tx);
+}
+
+async function readSchemaVersion(db) {
+  const stored = Number(await readMetaValue(db, 'schemaVersion'));
+  if (Number.isInteger(stored) && stored > 0) return stored;
+  const migratedV3 = await readMetaValue(db, 'migrated_v3_accounts');
+  return migratedV3 ? 3 : 1;
+}
+
+async function migrateSchema(db) {
+  await seedDefaults(db);
+  let version = await readSchemaVersion(db);
+  if (version > SCHEMA_VERSION) {
+    console.warn(`[db] database schema ${version} is newer than supported schema ${SCHEMA_VERSION}; skipping migrations.`);
+    return;
+  }
+  while (version < SCHEMA_VERSION) {
+    if (version < 3) {
+      await migrateV3(db);
+      version = 3;
+    } else if (version < 4) {
+      await migrateV4(db);
+      version = 4;
+    } else if (version < 5) {
+      await migrateV5(db);
+      version = 5;
+    } else {
+      version += 1;
+    }
+    await writeMetaValue(db, 'schemaVersion', version);
+  }
+}
+
+async function migrateV4(db) {
+  const tx = db.transaction('trades', 'readwrite');
+  const store = tx.objectStore('trades');
+  const trades = await req(store.getAll());
+  const used = await loadUsedDebriefIds(store);
+  for (const trade of trades) {
+    const next = assignDebriefId(trade, used);
+    if (!next) continue;
+    const beforeId = String(trade?.debriefId || '');
+    const afterId = String(next?.debriefId || '');
+    const beforeClosed = trade?.closedAt ?? null;
+    const afterClosed = next?.closedAt ?? null;
+    const beforeHasScreens = !!(trade?.screenshots && typeof trade.screenshots === 'object');
+    const needsWrite = beforeId !== afterId || beforeClosed !== afterClosed || !beforeHasScreens;
+    if (needsWrite) await req(store.put(next));
+  }
+  await txDone(tx);
+}
+
+async function migrateV5(db) {
+  const tx = db.transaction('trades', 'readwrite');
+  const store = tx.objectStore('trades');
+  const trades = await req(store.getAll());
+  for (const trade of trades) {
+    const next = normalizeTradeRecord({ ...trade });
+    if (!next) continue;
+    const beforePair = String(trade?.pair || '');
+    const afterPair = String(next?.pair || '');
+    const beforeContract = trade?.contractSize;
+    const afterContract = next?.contractSize;
+    const changed = beforePair !== afterPair || beforeContract !== afterContract;
+    // Safety: only persist supported-instrument contract-size normalization.
+    if (changed && isSupportedInstrument(afterPair || beforePair)) {
+      await req(store.put(next));
+    }
+  }
+  await txDone(tx);
 }
 
 async function seedDefaults(db) {
@@ -219,12 +386,20 @@ async function migrateV3(db) {
 
 export async function getDB() { return openDB(); }
 
+export function migrateTradeRecord(trade) {
+  return normalizeTradeRecord(trade);
+}
+
 export async function getAllTrades() {
   const db = await getDB();
   const tx = db.transaction('trades', 'readonly');
   const items = await req(tx.objectStore('trades').getAll());
   await txDone(tx);
-  return items.sort((a, b) => new Date(b.date) - new Date(a.date) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  return items.map(migrateTradeRecord).sort((a, b) => {
+    const at = parseDateValue(a.date || a.createdAt)?.getTime() || 0;
+    const bt = parseDateValue(b.date || b.createdAt)?.getTime() || 0;
+    return bt - at || String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+  });
 }
 
 export async function getTrade(id) {
@@ -232,15 +407,18 @@ export async function getTrade(id) {
   const tx = db.transaction('trades', 'readonly');
   const item = await req(tx.objectStore('trades').get(id));
   await txDone(tx);
-  return item || null;
+  return item ? migrateTradeRecord(item) : null;
 }
 
 export async function putTrade(trade) {
   const db = await getDB();
   const tx = db.transaction('trades', 'readwrite');
+  const store = tx.objectStore('trades');
   const now = new Date().toISOString();
-  const record = { id: trade.id || uid('trade'), createdAt: trade.createdAt || now, updatedAt: now, ...trade };
-  await req(tx.objectStore('trades').put(record));
+  const base = { ...migrateTradeRecord(trade), id: trade.id || uid('trade'), createdAt: trade.createdAt || now, updatedAt: now };
+  const used = await loadUsedDebriefIds(store);
+  const record = assignDebriefId(base, used);
+  await req(store.put(record));
   await txDone(tx);
   notifyDataChanged();
   return record;
@@ -280,7 +458,11 @@ export async function setSetting(key, value) {
 }
 
 export async function putSettings(patch = {}) {
-  for (const [key, value] of Object.entries(patch)) await setSetting(key, value);
+  const db = await getDB();
+  const tx = db.transaction('settings', 'readwrite');
+  const store = tx.objectStore('settings');
+  for (const [key, value] of Object.entries(patch)) await req(store.put({ key, value }));
+  await txDone(tx);
   return getSettings();
 }
 
@@ -406,24 +588,26 @@ export async function getMeta(key) {
 }
 
 export async function setMeta(key, value) {
-  const db = await getDB();
-  const tx = db.transaction('meta', 'readwrite');
-  await req(tx.objectStore('meta').put({ key, value }));
-  await txDone(tx);
+  await writeMetaValue(await getDB(), key, value);
 }
 
 export async function bulkPutTrades(trades) {
   const db = await getDB();
   const tx = db.transaction('trades', 'readwrite');
   const store = tx.objectStore('trades');
-  for (const trade of trades) await req(store.put(trade));
+  const used = await loadUsedDebriefIds(store);
+  for (const trade of trades) {
+    const base = migrateTradeRecord({ ...trade, id: trade.id || uid('trade') });
+    const record = assignDebriefId(base, used);
+    await req(store.put(record));
+  }
   await txDone(tx);
   notifyDataChanged();
 }
 
 export async function exportAllData() {
   const [trades, rules, tags, settings, accounts, transactions, rates] = await Promise.all([getAllTrades(), getRules(), getTags(), getSettings(), getAccounts(), getTransactions(), getRates()]);
-  return { version: 3, exportedAt: new Date().toISOString(), trades, rules, tags, settings, accounts, transactions, rates };
+  return { version: 2, exportedAt: new Date().toISOString(), trades, rules, tags, settings, accounts, transactions, rates };
 }
 
 function ensureMainAccount(accounts) {
@@ -434,6 +618,12 @@ function ensureMainAccount(accounts) {
 }
 
 export async function importAllData(payload, { mode = 'merge' } = {}) {
+  if (!payload || typeof payload !== 'object') throw new Error('Invalid backup payload.');
+  const replace = mode === 'replace';
+  const incomingTrades = Array.isArray(payload.trades) ? payload.trades : [];
+  let incomingAccounts = Array.isArray(payload.accounts) ? payload.accounts : [];
+  const incomingTransactions = Array.isArray(payload.transactions) ? payload.transactions : [];
+  const incomingRates = Array.isArray(payload.rates) ? payload.rates : [];
   const db = await getDB();
   const tx = db.transaction(['trades', 'rules', 'tags', 'settings', 'accounts', 'transactions', 'rates'], 'readwrite');
   const tradesStore = tx.objectStore('trades');
@@ -444,7 +634,7 @@ export async function importAllData(payload, { mode = 'merge' } = {}) {
   const txStore = tx.objectStore('transactions');
   const ratesStore = tx.objectStore('rates');
 
-  if (mode === 'replace') {
+  if (replace) {
     await req(tradesStore.clear());
     await req(rulesStore.clear());
     await req(tagsStore.clear());
@@ -453,11 +643,7 @@ export async function importAllData(payload, { mode = 'merge' } = {}) {
     await req(ratesStore.clear());
   }
 
-  const incomingTrades = Array.isArray(payload.trades) ? payload.trades : [];
-  let incomingAccounts = Array.isArray(payload.accounts) ? payload.accounts : [];
-  const incomingTransactions = Array.isArray(payload.transactions) ? payload.transactions : [];
-  const incomingRates = Array.isArray(payload.rates) ? payload.rates : [];
-
+  const used = replace ? new Set() : await loadUsedDebriefIds(tradesStore);
   let main = null;
   if (!incomingAccounts.length && incomingTrades.length) {
     const ensured = ensureMainAccount([]);
@@ -468,20 +654,18 @@ export async function importAllData(payload, { mode = 'merge' } = {}) {
     incomingAccounts = ensured.accounts;
     main = ensured.main;
   }
-  // if merging into existing DB with no accounts, ensure main exists
   const existingAccounts = await req(accountsStore.getAll());
   if (!existingAccounts.length && !incomingAccounts.length) {
     const ensured = ensureMainAccount([]);
     incomingAccounts = ensured.accounts;
     main = ensured.main;
   }
-  const accountIdSet = new Set(incomingAccounts.map((a) => a.id));
 
   for (const account of incomingAccounts) await req(accountsStore.put(normalizeAccount(account)));
   for (const trade of incomingTrades) {
-    const t = { ...trade, id: trade.id || uid('trade') };
+    const base = migrateTradeRecord({ ...trade, id: trade.id || uid('trade') });
+    const t = assignDebriefId(base, used);
     if (!t.accountId && main) t.accountId = main.id;
-    if (t.accountId && !accountIdSet.has(String(t.accountId)) && main) { /* keep as-is if unknown? better keep */ }
     await req(tradesStore.put(t));
   }
   for (const txn of incomingTransactions) await req(txStore.put(normalizeTransaction(txn)));
@@ -490,7 +674,7 @@ export async function importAllData(payload, { mode = 'merge' } = {}) {
   }
 
   if (Array.isArray(payload.rules) && payload.rules.length) {
-    if (mode === 'merge') await req(rulesStore.clear());
+    if (!replace) await req(rulesStore.clear());
     for (const rule of payload.rules) await req(rulesStore.put(rule));
   }
   if (payload.tags && typeof payload.tags === 'object') {
@@ -506,4 +690,30 @@ export async function importAllData(payload, { mode = 'merge' } = {}) {
   await txDone(tx);
   notifyDataChanged();
   return { trades: incomingTrades.length, accounts: incomingAccounts.length, transactions: incomingTransactions.length, rates: incomingRates.length };
+}
+
+export async function importLegacyBundle({ trades = [], rules = [], tags = {} } = {}) {
+  const db = await getDB();
+  const tx = db.transaction(['trades', 'rules', 'tags', 'meta'], 'readwrite');
+  const tradesStore = tx.objectStore('trades');
+  const rulesStore = tx.objectStore('rules');
+  const tagsStore = tx.objectStore('tags');
+  const metaStore = tx.objectStore('meta');
+  const used = await loadUsedDebriefIds(tradesStore);
+  for (const trade of trades) {
+    const base = migrateTradeRecord({ ...trade, id: trade.id || uid('trade') });
+    await req(tradesStore.put(assignDebriefId(base, used)));
+  }
+  if (Array.isArray(rules) && rules.length) {
+    await req(rulesStore.clear());
+    for (const rule of rules) await req(rulesStore.put(rule));
+  }
+  if (tags && typeof tags === 'object') {
+    if (Array.isArray(tags.mistakes)) await req(tagsStore.put({ id: 'mistakes', values: tags.mistakes }));
+    if (Array.isArray(tags.emotions)) await req(tagsStore.put({ id: 'emotions', values: tags.emotions }));
+  }
+  await req(metaStore.put({ key: 'legacyImportDone', value: new Date().toISOString() }));
+  await txDone(tx);
+  notifyDataChanged();
+  return { imported: trades.length };
 }

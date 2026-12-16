@@ -1,13 +1,22 @@
-import { getAllTrades, bulkPutTrades, getMeta, setMeta, getSettings, saveRules, saveTagList } from './db.js';
-import { uid } from './utils.js';
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
+import { getAllTrades, getMeta, getSettings, importLegacyBundle } from './db.js';
+import { uid, parseDateValue } from './utils.js';
 import { normalizeTrade } from './calc.js';
+import { localGet } from './storage.js';
 
 function safeJSON(value, fallback) {
   try { return JSON.parse(value); } catch { return fallback; }
 }
 
+function mapLegacyDate(value) {
+  const d = parseDateValue(value);
+  if (!d) return new Date().toISOString();
+  d.setHours(12, 0, 0, 0);
+  return d.toISOString();
+}
+
 function mapLegacyTrade(t, settings) {
-  const date = t.date ? new Date(`${t.date}T12:00:00Z`).toISOString() : new Date().toISOString();
+  const date = t.date ? mapLegacyDate(t.date) : new Date().toISOString();
   const base = {
     id: uid('trade'),
     date,
@@ -41,10 +50,10 @@ function mapLegacyTrade(t, settings) {
 export async function detectLegacyData() {
   const migrated = await getMeta('legacyImportDone');
   if (migrated) return { available: false, reason: 'done' };
-  const rawTrades = localStorage.getItem('tj_trades_v1');
+  const rawTrades = localGet('tj_trades_v1');
   const trades = safeJSON(rawTrades || '[]', []);
-  const rawRules = localStorage.getItem('tj_rules_v1');
-  const rawTags = localStorage.getItem('tj_tags_v1');
+  const rawRules = localGet('tj_rules_v1');
+  const rawTags = localGet('tj_tags_v1');
   const rules = safeJSON(rawRules || 'null', null);
   const tags = safeJSON(rawTags || 'null', null);
   if (!Array.isArray(trades) || trades.length === 0) {
@@ -62,16 +71,10 @@ export async function importLegacyData(legacy) {
     if (t.sourceTicket && existingTickets.has(t.sourceTicket)) return false;
     return true;
   });
-  if (mapped.length) await bulkPutTrades(mapped);
-  if (legacy.rules && legacy.rules.length) await saveRules(legacy.rules);
-  if (legacy.tags) {
-    if (Array.isArray(legacy.tags.mistakes)) await saveTagList('mistakes', legacy.tags.mistakes);
-    if (Array.isArray(legacy.tags.emotions)) await saveTagList('emotions', legacy.tags.emotions);
-  }
-  await setMeta('legacyImportDone', new Date().toISOString());
-  return { imported: mapped.length };
+  return importLegacyBundle({ trades: mapped, rules: legacy.rules || [], tags: legacy.tags || {} });
 }
 
 export async function markLegacyImportDone() {
+  const { setMeta } = await import('./db.js');
   await setMeta('legacyImportDone', new Date().toISOString());
 }

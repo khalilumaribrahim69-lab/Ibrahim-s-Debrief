@@ -1,3 +1,4 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 import { setActiveNav } from './ui.js';
 
 const routes = new Map();

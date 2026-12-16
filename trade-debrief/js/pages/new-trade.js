@@ -1,8 +1,9 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 import { getTrade, putTrade, getSettings, getRules, getTags, saveTagList, getAccounts, putSettings, getAllTrades, getTransactions } from '../db.js';
-import { normalizeTrade, calcPnl, calcR, detectSession, isTradeClosed, calcRiskAmount, calcRiskPct, balanceAtEntry, suggestedLotSize } from '../calc.js';
-import { renderPage, toast } from '../ui.js';
+import { normalizeTrade, calcPnl, calcR, detectSession, isTradeClosed, calcRiskAmount, calcRiskPct, balanceAtEntry, suggestedLotSize, contractSizeForPair, normalizeInstrumentPair, isSupportedInstrument, INSTRUMENTS } from '../calc.js';
+import { renderPage, toast, bindScreenshotFallbacks } from '../ui.js';
 import { escapeHtml, nowLocalInput, toLocalInputValue, localInputToISO, parseNum, uid, fmtMoneyCurrency, roundCents } from '../utils.js';
-import { fileToScreenshot, screenshotUrl } from '../screenshots.js';
+import { fileToScreenshot, screenshotUrl, screenshotIssue, releaseScreenshotUrl } from '../screenshots.js';
 
 const NEWS_OPTIONS = ['None', 'NFP', 'CPI', 'FOMC', 'Other'];
 
@@ -125,7 +126,7 @@ export async function renderNewTrade(container, { params }) {
     <div class="page-header" data-reveal>
       <div>
         <h1 class="page-title" aria-label="${existing ? 'Edit trade' : 'New trade'}">${existing ? '~/trades/edit' : '~/new-trade'}</h1>
-        <p class="page-subtitle">log a trade in under 30 seconds. P&L and R are calculated from prices when possible.</p>
+        <p class="page-subtitle">log a trade in under 30 seconds. leave exit empty to save it as an open position.</p>
       </div>
       <div class="page-actions">
         <a class="btn btn-ghost" href="#/trades">cancel</a>
@@ -136,14 +137,16 @@ export async function renderNewTrade(container, { params }) {
       <div class="form-grid">
         <div class="field"><label class="field-label" for="date">date and time</label><input class="input" id="date" name="date" type="datetime-local" required value="${escapeHtml(toLocalInputValue(trade.date))}"></div>
         <div class="field"><label class="field-label" for="accountId">account</label><select class="select" id="accountId"><option value="">no account</option>${visibleAccounts.map((a) => option(a.id, trade.accountId || '', `${a.name} (${a.currency || 'USD'})`)).join('')}</select><div class="field-hint" id="accountRiskHint">manage accounts in settings.</div></div>
-        <div class="field"><label class="field-label" for="pair">pair</label><input class="input input-mono" id="pair" name="pair" type="text" value="${escapeHtml(trade.pair || '')}" placeholder="XAUUSD" required></div>
+        <div class="field"><label class="field-label" for="pair">pair</label><select class="select" id="pair" name="pair" required>
+          ${['BTCUSD','XAUUSD','XAGUSD'].map((p)=>`<option value="${p}" ${String(trade.pair||'').toUpperCase()===p?'selected':''}>${p}</option>`).join('')}
+        </select><div class="field-hint" id="pairHint"></div></div>
         <div class="field"><label class="field-label" for="direction">direction</label><select class="select" id="direction" name="direction">${option('Long', trade.direction)}${option('Short', trade.direction)}</select></div>
         <div class="field"><label class="field-label" for="lotSize">lot size</label><input class="input input-mono" id="lotSize" name="lotSize" type="number" step="0.01" min="0" value="${escapeHtml(trade.lotSize ?? '')}" placeholder="0.10"></div>
 
-        <div class="field"><label class="field-label" for="entry">Entry</label><input class="input input-mono" id="entry" name="entry" type="number" step="any" value="${escapeHtml(trade.entry ?? '')}" placeholder="0.00"></div>
+        <div class="field"><label class="field-label" for="entry">opening price</label><input class="input input-mono" id="entry" name="entry" type="number" step="any" value="${escapeHtml(trade.entry ?? '')}" placeholder="0.00"></div>
         <div class="field"><label class="field-label" for="stopLoss">stop loss</label><input class="input input-mono" id="stopLoss" name="stopLoss" type="number" step="any" value="${escapeHtml(trade.stopLoss ?? '')}" placeholder="0.00"></div>
         <div class="field"><label class="field-label" for="takeProfit">take profit</label><input class="input input-mono" id="takeProfit" name="takeProfit" type="number" step="any" value="${escapeHtml(trade.takeProfit ?? '')}" placeholder="0.00"></div>
-        <div class="field"><label class="field-label" for="exit">Exit</label><input class="input input-mono" id="exit" name="exit" type="number" step="any" value="${escapeHtml(trade.exit ?? '')}" placeholder="0.00"></div>
+        <div class="field"><label class="field-label" for="exit">exit price</label><input class="input input-mono" id="exit" name="exit" type="number" step="any" value="${escapeHtml(trade.exit ?? '')}" placeholder="optional (leave empty to keep open)"><div class="field-hint">leave empty to save as an open position. closing details are added later.</div></div>
 
         <div class="field"><label class="field-label" for="pnl">P&L</label><input class="input input-mono" id="pnl" name="pnl" type="number" step="any" value="${escapeHtml(trade.pnl ?? '')}" placeholder="Calculated if empty"><div class="field-hint">Broker/imported value overrides calculation.</div></div>
         <div class="field"><label class="field-label" for="rMultiple">R multiple</label><input class="input input-mono" id="rMultiple" name="rMultiple" type="number" step="any" value="${escapeHtml(trade.rMultiple ?? '')}" placeholder="Calculated if empty"></div>
@@ -211,7 +214,7 @@ export async function renderNewTrade(container, { params }) {
       </div>
 
       <div class="form-actions">
-        <button type="submit" class="btn btn-primary">${existing ? 'Save changes' : 'save trade'}</button>
+        <button type="submit" class="btn btn-primary">${existing ? 'save changes' : 'save trade'}</button>
         <a class="btn btn-ghost" href="#/trades">cancel</a>
       </div>
     </form>
@@ -239,12 +242,15 @@ export async function renderNewTrade(container, { params }) {
 
   function renderScreenshot(target, shot) {
     const box = root.querySelector(target === 'before' ? '#beforeBox' : '#afterBox');
-    if (!shot?.blob) {
-      box.innerHTML = '<div class="screenshot-empty">click to upload, or paste an image</div>';
+    const issue = screenshotIssue(shot);
+    const url = !issue ? screenshotUrl(shot) : null;
+    if (issue) console.warn('[screenshot] invalid stored screenshot (new-trade)', { target, tradeId: existing?.id || null, issue });
+    if (!url) {
+      box.innerHTML = `<div class="screenshot-empty">${issue ? 'missing screenshot — choose file to replace' : 'click to upload, or paste an image'}</div>`;
       return;
     }
-    const url = screenshotUrl(shot);
-    box.innerHTML = `<img src="${url}" alt="${target} screenshot">`;
+    box.innerHTML = `<img src="${escapeHtml(url)}" alt="" loading="lazy" data-shot-fallback="1" data-trade-id="${escapeHtml(String(existing?.id || ''))}" data-shot-side="${escapeHtml(target)}">`;
+    bindScreenshotFallbacks(box);
   }
 
   async function handleScreenshotFile(target, file, input) {
@@ -275,20 +281,34 @@ export async function renderNewTrade(container, { params }) {
     }
   }
 
+  function syncInstrument() {
+    const pair = normalizeInstrumentPair(root.querySelector('#pair').value);
+    const cs = contractSizeForPair(pair, 100);
+    root.dataset.contractSize = String(cs);
+    const hint = root.querySelector('#pairHint');
+    if (hint) hint.textContent = isSupportedInstrument(pair) ? `contract size: ${cs} (fixed)` : 'contract size: 100 (default)';
+  }
+
   function refreshAllCalcs() {
+    syncInstrument();
     calcPreview(root, settings, getSelectedAccount(), allTrades, transactions, existing?.id);
     refreshAccountHint();
   }
 
   renderScreenshot('before', beforeShot);
   renderScreenshot('after', afterShot);
-  root.dataset.contractSize = String(trade.contractSize ?? settings.contractSize ?? 100);
+  const initialPair = normalizeInstrumentPair(trade.pair || settings.defaultPair || 'XAUUSD');
+  if (['BTCUSD','XAUUSD','XAGUSD'].includes(initialPair)) root.querySelector('#pair').value = initialPair;
+  root.dataset.contractSize = String(contractSizeForPair(root.querySelector('#pair').value, trade.contractSize ?? 100));
   refreshAllCalcs();
   updateViolationCount();
   if (!existing) updateSessionFromDate();
 
-  ['direction','entry','exit','stopLoss','lotSize'].forEach((id2) => {
-    root.querySelector(`#${id2}`).addEventListener('input', refreshAllCalcs);
+  ['direction','entry','exit','stopLoss','lotSize','pair'].forEach((id2) => {
+    const el = root.querySelector(`#${id2}`);
+    if (!el) return;
+    el.addEventListener('input', refreshAllCalcs);
+    el.addEventListener('change', refreshAllCalcs);
   });
   ['pnl','rMultiple','takeProfit'].forEach((id2) => {
     root.querySelector(`#${id2}`).addEventListener('input', () => {});
@@ -350,41 +370,54 @@ export async function renderNewTrade(container, { params }) {
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const checklist = getChecklistState(root, rules);
-    const ruleViolations = violationsFromState(rules, checklist);
-    const account = getSelectedAccount();
-    const payload = normalizeTrade({
-      ...(existing || {}),
-      id: existing?.id || uid('trade'),
-      accountId: root.querySelector('#accountId').value || '',
-      date: localInputToISO(root.querySelector('#date').value),
-      pair: root.querySelector('#pair').value.trim().toUpperCase(),
-      direction: root.querySelector('#direction').value,
-      lotSize: parseNum(root.querySelector('#lotSize').value),
-      entry: parseNum(root.querySelector('#entry').value),
-      stopLoss: parseNum(root.querySelector('#stopLoss').value),
-      takeProfit: parseNum(root.querySelector('#takeProfit').value),
-      exit: parseNum(root.querySelector('#exit').value),
-      pnl: parseNum(root.querySelector('#pnl').value),
-      rMultiple: parseNum(root.querySelector('#rMultiple').value),
-      contractSize: parseNum(root.dataset.contractSize) ?? settings.contractSize ?? 100,
-      session: root.querySelector('#session').value,
-      newsFlag: root.querySelector('#newsFlag').value,
-      setup: root.querySelector('#setup').value,
-      emotions: getSelectedChips(root, '#emotionChips .chip'),
-      mistakes: getSelectedChips(root, '#mistakeChips .chip'),
-      checklist,
-      ruleViolations,
-      screenshots: { before: beforeShot, after: afterShot },
-      notes: root.querySelector('#notes').value.trim(),
-      source: existing?.source || 'Manual',
-      sourceTicket: existing?.sourceTicket || '',
-      createdAt: existing?.createdAt || new Date().toISOString()
-    }, settings, account, { trades: allTrades.filter(t=>t.id !== (existing?.id)), transactions });
+    try {
+      const checklist = getChecklistState(root, rules);
+      const ruleViolations = violationsFromState(rules, checklist);
+      const account = getSelectedAccount();
+      const exitVal = parseNum(root.querySelector('#exit').value);
+      const payload = normalizeTrade({
+        ...(existing || {}),
+        id: existing?.id || uid('trade'),
+        accountId: root.querySelector('#accountId').value || '',
+        date: localInputToISO(root.querySelector('#date').value),
+        pair: root.querySelector('#pair').value.trim().toUpperCase(),
+        direction: root.querySelector('#direction').value,
+        lotSize: parseNum(root.querySelector('#lotSize').value),
+        entry: parseNum(root.querySelector('#entry').value),
+        stopLoss: parseNum(root.querySelector('#stopLoss').value),
+        takeProfit: parseNum(root.querySelector('#takeProfit').value),
+        exit: exitVal,
+        pnl: parseNum(root.querySelector('#pnl').value),
+        rMultiple: parseNum(root.querySelector('#rMultiple').value),
+        contractSize: contractSizeForPair(root.querySelector('#pair').value, parseNum(root.dataset.contractSize) ?? 100),
+        session: root.querySelector('#session').value,
+        newsFlag: root.querySelector('#newsFlag').value,
+        setup: root.querySelector('#setup').value,
+        emotions: getSelectedChips(root, '#emotionChips .chip'),
+        mistakes: getSelectedChips(root, '#mistakeChips .chip'),
+        checklist,
+        ruleViolations,
+        screenshots: { before: beforeShot, after: afterShot },
+        notes: root.querySelector('#notes').value.trim(),
+        source: existing?.source || 'Manual',
+        sourceTicket: existing?.sourceTicket || '',
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        closedAt: exitVal === null ? null : (existing?.closedAt || localInputToISO(root.querySelector('#date').value))
+      }, settings, account, { trades: allTrades.filter(t=>t.id !== (existing?.id)), transactions });
+      if (exitVal === null) {
+        payload.exit = null;
+        payload.pnl = null;
+        payload.rMultiple = null;
+        payload.closedAt = null;
+      }
 
-    await putTrade(payload);
-    if (payload.accountId) await putSettings({ activeAccountId: payload.accountId });
-    toast(existing ? 'trade updated.' : 'trade saved.');
-    window.location.hash = '#/trades';
+      await putTrade(payload);
+      if (payload.accountId) await putSettings({ activeAccountId: payload.accountId });
+      toast(existing ? 'trade updated.' : (exitVal === null ? 'open trade saved.' : 'trade saved.'));
+      window.location.hash = '#/trades';
+    } catch (err) {
+      console.error(err);
+      toast(`could not save trade: ${err?.message || err}`, { error: true, timeout: 4200 });
+    }
   });
 }

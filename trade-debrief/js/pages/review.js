@@ -1,19 +1,80 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 import { getAllTrades, getSettings, setSetting, getAccounts, getTransactions, getRates } from '../db.js';
 import { renderPage, toast } from '../ui.js';
-import { fmtMoneyCurrency, escapeHtml, startOfWeekISO, endOfWeekISO, localDayKey, roundCents } from '../utils.js';
-import { isTradeClosed, accountStats } from '../calc.js';
+import { fmtMoneyCurrency, escapeHtml, startOfWeekISO, endOfWeekISO, localDayKey, roundCents, parseDateValue } from '../utils.js';
+import { isTradeClosed, accountStats, isDebriefed, needsDebrief } from '../calc.js';
 import { convertAmount } from '../rates.js';
+import { openMonthlyShareCard } from '../share-card.js';
+
+function tradeTimeRef(trade) {
+  return isTradeClosed(trade) ? (trade.closedAt || trade.date || trade.createdAt) : (trade.date || trade.createdAt);
+}
+
+function currentMonthKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function parseMonthKey(value) {
+  const month = String(value || '');
+  if (!/^\d{4}-\d{2}$/.test(month)) return null;
+  const n = Number(month.slice(5, 7));
+  return n >= 1 && n <= 12 ? month : null;
+}
+
+function shiftMonthKey(month, delta) {
+  const [year, n] = String(month).split('-').map(Number);
+  const d = new Date(year, n - 1 + delta, 1);
+  return currentMonthKey(d);
+}
+
+function monthLabel(month) {
+  const [year, n] = String(month).split('-').map(Number);
+  return new Date(year, n - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }).toLowerCase();
+}
+
+function isLastDayOfMonth(date = new Date()) {
+  const last = new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  return date.getDate() === last;
+}
+
+function inMonth(trade, month) {
+  const key = localDayKey(tradeTimeRef(trade));
+  return !!key && key.slice(0, 7) === month;
+}
+
+function monthlyBriefKey(month) {
+  return `monthlyBrief_${month}`;
+}
+
+function savedMonthlyBriefs(settings) {
+  return Object.keys(settings || {})
+    .map((key) => /^monthlyBrief_(\d{4}-\d{2})$/.exec(key)?.[1] || null)
+    .map((month) => parseMonthKey(month))
+    .filter((month) => {
+      if (!month) return false;
+      const value = settings[monthlyBriefKey(month)];
+      return value && typeof value === 'object' && Boolean(value.note || value.savedAt);
+    })
+    .sort()
+    .reverse();
+}
+
+function shortText(value, max = 140) {
+  const text = String(value || '').trim().replace(/\s+/g, ' ');
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
 
 function inThisWeek(trade) {
-  const d = new Date(trade.date);
-  if (Number.isNaN(d.getTime())) return false;
+  if (!isTradeClosed(trade)) return false;
+  const d = parseDateValue(tradeTimeRef(trade));
+  if (!d) return false;
   const start = startOfWeekISO(new Date());
   const end = endOfWeekISO(new Date());
   return d >= start && d < end;
 }
 
 function sumPnl(trades) {
-  const n = trades.reduce((s, t) => s + (isTradeClosed(t) ? Number(t.pnl || 0) : 0), 0);
+  const n = trades.reduce((s, t) => s + (isTradeClosed(t) && Number.isFinite(Number(t.pnl)) ? Number(t.pnl) : 0), 0);
   return roundCents(n);
 }
 
@@ -28,10 +89,11 @@ function groupCost(trades, key, accountCurrencyById, baseCurrency, rates, conver
       const item = map.get(name) || { name, count: 0, pnl: 0, nativeParts: new Map() };
       item.count += 1;
       const cur = accountCurrencyById.get(String(t.accountId || '')) || 'USD';
-      const amt = Number(t.pnl || 0);
+      const amt = Number(t.pnl);
+      if (!Number.isFinite(amt)) { missing++; item.hasMissing = true; return; }
       item.nativeParts.set(cur, (item.nativeParts.get(cur) || 0) + amt);
       if (convert) {
-        const conv = convertAmount(amt, cur, baseCurrency, localDayKey(t.date), rates);
+        const conv = convertAmount(amt, cur, baseCurrency, localDayKey(tradeTimeRef(t)), rates);
         if (conv.missing) { missing++; item.hasMissing = true; }
         else item.pnl += conv.value;
       } else {
@@ -56,7 +118,7 @@ function bestSetup(trades, accountCurrencyById, baseCurrency, rates, convert) {
     const cur = accountCurrencyById.get(String(t.accountId || '')) || 'USD';
     const amt = Number(t.pnl || 0);
     if (convert) {
-      const conv = convertAmount(amt, cur, baseCurrency, localDayKey(t.date), rates);
+      const conv = convertAmount(amt, cur, baseCurrency, localDayKey(tradeTimeRef(t)), rates);
       if (conv.missing) { missing++; item.hasMissing = true; } else item.pnl += conv.value;
     } else item.pnl += amt;
     if (amt > 0) item.wins += 1;
@@ -74,11 +136,31 @@ function metricCard(label, value, note = '', cls = '') {
   </article>`;
 }
 
-export async function renderReview(container) {
+export async function renderReview(container, { params = new URLSearchParams() } = {}) {
   const [trades, settings, accounts, transactions, rates] = await Promise.all([getAllTrades(), getSettings(), getAccounts(), getTransactions(), getRates()]);
   const activeAccountId = settings.activeAccountId && settings.activeAccountId !== 'all' ? String(settings.activeAccountId) : 'all';
   const isAll = activeAccountId === 'all';
   const scoped = isAll ? trades : trades.filter((t) => String(t.accountId || '') === activeAccountId);
+  const currentMonth = currentMonthKey();
+  const explicitMonth = parseMonthKey(params.get('month'));
+  const savedMonths = savedMonthlyBriefs(settings);
+  const lastDay = isLastDayOfMonth();
+  const selectedMonth = explicitMonth ? (explicitMonth > currentMonth ? currentMonth : explicitMonth) : (lastDay ? currentMonth : (savedMonths[0] || ''));
+  const showMonthlyBrief = Boolean(selectedMonth && (explicitMonth || lastDay || savedMonths.length));
+  const monthClosed = selectedMonth ? scoped.filter((t) => isTradeClosed(t) && inMonth(t, selectedMonth)) : [];
+  const monthDebriefed = monthClosed.filter(isDebriefed).length;
+  const monthNeeds = monthClosed.filter(needsDebrief).length;
+  const savedRaw = selectedMonth ? settings[monthlyBriefKey(selectedMonth)] : null;
+  const savedBrief = savedRaw && typeof savedRaw === 'object' ? savedRaw : {};
+  const nextFixes = monthClosed
+    .filter((t) => String(t.debrief?.nextFix || '').trim())
+    .slice(0, 3)
+    .map((t) => ({
+      id: String(t.id || ''),
+      date: localDayKey(tradeTimeRef(t)) || '—',
+      pair: String(t.pair || '').trim(),
+      text: shortText(t.debrief.nextFix)
+    }));
   const weekTrades = scoped.filter(inThisWeek);
   const closedWeek = weekTrades.filter(isTradeClosed);
   const baseCurrency = String(settings.baseCurrency || 'GBP').toUpperCase();
@@ -96,7 +178,7 @@ export async function renderReview(container) {
     let n = 0;
     for (const t of closedWeek) {
       const cur = accountCurrencyById.get(String(t.accountId || '')) || 'USD';
-      const conv = convertAmount(Number(t.pnl || 0), cur, baseCurrency, localDayKey(t.date), rates);
+      const conv = convertAmount(Number(t.pnl || 0), cur, baseCurrency, localDayKey(tradeTimeRef(t)), rates);
       if (conv.missing) netMissing++; else n += conv.value;
     }
     net = netMissing ? null : roundCents(n);
@@ -116,7 +198,7 @@ export async function renderReview(container) {
   const sumMaybe = (list) => {
     if (!convert) return sumPnl(list);
     let n=0; let miss=false;
-    for (const t of list.filter(isTradeClosed)) { const cur = accountCurrencyById.get(String(t.accountId||''))||'USD'; const conv = convertAmount(Number(t.pnl||0), cur, baseCurrency, localDayKey(t.date), rates); if (conv.missing) { miss=true; break; } n+=conv.value; }
+    for (const t of list.filter(isTradeClosed)) { const cur = accountCurrencyById.get(String(t.accountId||''))||'USD'; const conv = convertAmount(Number(t.pnl||0), cur, baseCurrency, localDayKey(tradeTimeRef(t)), rates); if (conv.missing) { miss=true; break; } n+=conv.value; }
     return miss ? null : roundCents(n);
   };
   const violationCost = sumMaybe(violatedTrades);
@@ -137,6 +219,15 @@ export async function renderReview(container) {
     const cur = isAll ? (currencies[0] || 'USD') : (activeAccount?.currency || 'USD');
     return fmtMoneyCurrency(v, cur);
   };
+  let monthNet = 0;
+  let monthNetMissing = 0;
+  for (const t of monthClosed) {
+    if (!convert) { monthNet += Number(t.pnl || 0); continue; }
+    const cur = accountCurrencyById.get(String(t.accountId || '')) || 'USD';
+    const conv = convertAmount(Number(t.pnl || 0), cur, baseCurrency, localDayKey(tradeTimeRef(t)), rates);
+    if (conv.missing) monthNetMissing++; else monthNet += conv.value;
+  }
+  const monthNetLabel = convert && monthNetMissing ? 'n/a' : money(monthNet);
 
   renderPage(container, `
     <div class="page-header" data-reveal>
@@ -145,7 +236,48 @@ export async function renderReview(container) {
         <p class="page-subtitle">Weekly summary. ${escapeHtml(range)}. ${escapeHtml(scopeLabel)}.</p>
       </div>
     </div>
-    ${mixed && missingAny ? `<div class="card card-pad" data-reveal style="margin-bottom:16px"><span class="pill pill-warn">missing rates</span> <span class="field-hint">some converted figures unavailable. <a href="#/settings">open rates settings</a></span></div>` : ''}`
+    ${showMonthlyBrief ? `
+    <section class="card card-pad" data-reveal style="margin-bottom:16px">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">monthly brief · ${escapeHtml(monthLabel(selectedMonth))}${lastDay && selectedMonth === currentMonth ? ' · closes today' : ' · archive'}</h2>
+          <p class="card-meta">debriefed ${monthDebriefed} / ${monthClosed.length} · ${monthNeeds} ${monthNeeds === 1 ? 'trade needs' : 'trades need'} debrief.</p>
+        </div>
+        <div class="row" style="gap:6px;align-items:center">
+          <a class="btn btn-ghost btn-sm" href="#/review?month=${encodeURIComponent(shiftMonthKey(selectedMonth, -1))}" aria-label="previous month">←</a>
+          <span class="field-hint" style="min-width:70px;text-align:center">${escapeHtml(selectedMonth)}</span>
+          ${shiftMonthKey(selectedMonth, 1) <= currentMonth
+            ? `<a class="btn btn-ghost btn-sm" href="#/review?month=${encodeURIComponent(shiftMonthKey(selectedMonth, 1))}" aria-label="next month">→</a>`
+            : '<span class="btn btn-ghost btn-sm" style="opacity:.35;pointer-events:none" aria-hidden="true">→</span>'}
+          <a class="btn btn-ghost btn-sm" href="#/review?month=${currentMonth}">today</a>
+          <button type="button" class="btn btn-ghost btn-sm" id="shareMonthlyCard">share card</button>
+        </div>
+      </div>
+      ${monthNeeds ? `<div class="field-hint" style="margin:8px 0 14px"><a href="#/trades?status=needs-debrief">${monthNeeds} ${monthNeeds === 1 ? 'trade needs' : 'trades need'} debrief</a></div>` : ''}
+      ${nextFixes.length ? `
+      <div class="stack" style="gap:8px;margin:12px 0 16px">
+        ${nextFixes.map((item) => `
+        <div class="settings-row" style="padding:10px 0;align-items:flex-start">
+          <div>
+            <div class="settings-label">${escapeHtml(`${item.date}${item.pair ? ` · ${item.pair}` : ''}`)}</div>
+            <div class="settings-desc">${escapeHtml(item.text)}</div>
+          </div>
+          <a class="btn btn-ghost btn-sm" href="#/trades?id=${encodeURIComponent(item.id)}">open</a>
+        </div>
+        `).join('')}
+      </div>
+      ` : '<div class="field-hint" style="margin:12px 0 16px">no next fixes recorded this month.</div>'}
+      <div class="field">
+        <label class="field-label" for="monthlyBriefNote">note for next month</label>
+        <textarea class="textarea" id="monthlyBriefNote" rows="6" maxlength="4000" placeholder="what should change next month?">${escapeHtml(String(savedBrief.note || ''))}</textarea>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button type="button" class="btn btn-sm" id="saveMonthlyBrief">save brief</button>
+        <span class="field-hint" id="monthlyBriefStatus">${savedBrief.savedAt ? `saved ${escapeHtml(String(savedBrief.savedAt).slice(0, 10))}` : ''}</span>
+      </div>
+    </section>
+    ` : ''}
+    ${mixed && missingAny ? `<div class="card card-pad" data-reveal style="margin-bottom:16px"><span class="pill pill-warn">missing rates</span> <span class="field-hint">some converted figures unavailable. <a href="#/settings">open rates settings</a></span></div>` : ''}
 
     <section class="grid-4">
       ${metricCard('net pnl', `<span class="num">${escapeHtml(money(net))}</span>`, `${closedWeek.length} closed trades this week${mixed ? ' (converted)' : ''}`, (net||0) > 0 ? 'value-positive' : (net||0) < 0 ? 'value-negative' : '')}
@@ -221,6 +353,23 @@ export async function renderReview(container) {
     await setSetting('reviewNote', value);
     toast('Review note saved.');
   });
+
+  const shareMonthlyCard = container.querySelector('#shareMonthlyCard');
+  if (shareMonthlyCard) {
+    shareMonthlyCard.addEventListener('click', () => openMonthlyShareCard({ month: selectedMonth, trades: monthClosed, netLabel: monthNetLabel }));
+  }
+
+  const saveMonthlyBrief = container.querySelector('#saveMonthlyBrief');
+  if (saveMonthlyBrief) {
+    saveMonthlyBrief.addEventListener('click', async () => {
+      const note = String(container.querySelector('#monthlyBriefNote')?.value || '').trim().slice(0, 4000);
+      const savedAt = note ? new Date().toISOString() : null;
+      await setSetting(monthlyBriefKey(selectedMonth), { note, savedAt });
+      const status = container.querySelector('#monthlyBriefStatus');
+      if (status) status.textContent = note ? `saved ${savedAt.slice(0, 10)}` : 'brief cleared.';
+      toast(note ? 'Monthly brief saved.' : 'Monthly brief cleared.');
+    });
+  }
 }
 
 function renderSetupTable(trades, accountCurrencyById, baseCurrency, rates, convert, money) {
@@ -232,7 +381,7 @@ function renderSetupTable(trades, accountCurrencyById, baseCurrency, rates, conv
     item.count += 1;
     const cur = accountCurrencyById.get(String(t.accountId || '')) || 'USD';
     const amt = Number(t.pnl || 0);
-    if (convert) { const conv = convertAmount(amt, cur, baseCurrency, localDayKey(t.date), rates); if (conv.missing) item.hasMissing=true; else item.pnl += conv.value; }
+    if (convert) { const conv = convertAmount(amt, cur, baseCurrency, localDayKey(tradeTimeRef(t)), rates); if (conv.missing) item.hasMissing=true; else item.pnl += conv.value; }
     else item.pnl += amt;
     if (amt > 0) item.wins += 1;
     map.set(name, item);
@@ -256,7 +405,7 @@ function renderAccountBreakdown(accounts, weekTrades, transactions, rates, baseC
     const breaches = acctTrades.filter(t=>t.riskLimitBreached).length;
     let conv = null; let missing=false;
     if (mixed) {
-      let n=0; for (const t of closed) { const c = convertAmount(Number(t.pnl||0), cur, baseCurrency, localDayKey(t.date), rates); if (c.missing) { missing=true; break; } n+=c.value; }
+      let n=0; for (const t of closed) { const c = convertAmount(Number(t.pnl||0), cur, baseCurrency, localDayKey(tradeTimeRef(t)), rates); if (c.missing) { missing=true; break; } n+=c.value; }
       conv = missing ? null : roundCents(n);
     }
     return { name:a.name, cur, count: closed.length, winRate, breaches, pnl, conv, missing };

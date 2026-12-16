@@ -1,5 +1,6 @@
-import { parseNum, uid } from '../utils.js';
-import { normalizeTrade } from '../calc.js';
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
+import { parseNum, uid, parseDateValue } from '../utils.js';
+import { normalizeTrade, contractSizeForPair, normalizeInstrumentPair } from '../calc.js';
 import { getAllTrades, bulkPutTrades } from '../db.js';
 
 function parseCSV(text) {
@@ -81,17 +82,24 @@ function parseReportDate(value, brokerOffsetHours = 0) {
   const s = String(value).trim();
   let m = s.match(/^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
   if (m) {
-    const utcMs = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) - (Number(brokerOffsetHours) * 3600000);
+    if (m[4] === undefined) {
+      const d = new Date(+m[1], +m[2] - 1, +m[3], 12);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
+    const utcMs = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +(m[5] || 0), +(m[6] || 0)) - (Number(brokerOffsetHours) * 3600000);
     return new Date(utcMs).toISOString();
   }
   m = s.match(/^(\d{1,2})[.\-/](\d{1,2})[.\-/](\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
   if (m) {
-    const utcMs = Date.UTC(+m[3], +m[2] - 1, +m[1], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) - (Number(brokerOffsetHours) * 3600000);
+    if (m[4] === undefined) {
+      const d = new Date(+m[3], +m[2] - 1, +m[1], 12);
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    }
+    const utcMs = Date.UTC(+m[3], +m[2] - 1, +m[1], +m[4], +(m[5] || 0), +(m[6] || 0)) - (Number(brokerOffsetHours) * 3600000);
     return new Date(utcMs).toISOString();
   }
-  const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) return d.toISOString();
-  return null;
+  const d = parseDateValue(s);
+  return d ? d.toISOString() : null;
 }
 
 function normDirection(value) {
@@ -142,11 +150,12 @@ export async function importMT5Report(file, settings) {
     const comment = map.comment > -1 ? String(row[map.comment] || '').trim() : '';
     if (!ticket && !lots && !entry && !exit && !profit) { skipped++; continue; }
 
+    const pair = normalizeInstrumentPair(sym.toUpperCase());
     out.push(normalizeTrade({
       id: uid('trade'),
       date,
       accountId: settings.activeAccountId && settings.activeAccountId !== 'all' ? settings.activeAccountId : (settings.accounts?.[0]?.id || 'acct-main'),
-      pair: sym.toUpperCase(),
+      pair,
       direction: normDirection(typeStr),
       lotSize: lots,
       entry,
@@ -166,7 +175,7 @@ export async function importMT5Report(file, settings) {
       notes: comment,
       source: 'MT5 import',
       sourceTicket: ticket,
-      contractSize: settings.contractSize ?? 100,
+      contractSize: contractSizeForPair(pair, 100),
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     }, settings));

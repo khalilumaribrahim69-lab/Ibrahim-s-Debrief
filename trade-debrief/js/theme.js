@@ -1,13 +1,15 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 import { getSettings, setSetting } from './db.js';
+import { localGet, localSet } from './storage.js';
 
 const THEME_KEY = 'debrief_theme';
 
 export function readThemePreference() {
-  try { return localStorage.getItem(THEME_KEY) || null; } catch { return null; }
+  return localGet(THEME_KEY) || null;
 }
 
 export function writeThemePreference(theme) {
-  try { localStorage.setItem(THEME_KEY, theme); } catch {}
+  return localSet(THEME_KEY, theme);
 }
 
 export function resolveTheme(theme) {
@@ -25,7 +27,12 @@ export function applyTheme(theme, persist = true) {
   writeThemePreference(pref);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute('content', resolved === 'light' ? '#F4F5F7' : '#0B0D11');
-  if (persist) setSetting('theme', pref);
+  if (persist) {
+    void setSetting('theme', pref).catch((err) => {
+      console.error('[theme] failed to save preference:', err);
+      void import('./ui.js').then(({ toast }) => toast('theme preference could not be saved.', { error: true })).catch(() => {});
+    });
+  }
 }
 
 export async function initTheme() {

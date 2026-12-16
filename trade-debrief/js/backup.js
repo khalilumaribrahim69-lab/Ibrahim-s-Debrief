@@ -1,5 +1,7 @@
-import { exportAllData, importAllData, getAllTrades, setMeta } from './db.js';
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
+import { exportAllData, importAllData, getAllTrades, setMeta, migrateTradeRecord } from './db.js';
 import { uid } from './utils.js';
+import { appName, tag, exportMeta, newExportId } from './brand.js';
 
 function download(filename, content, type) {
   const blob = new Blob([content], { type });
@@ -27,60 +29,93 @@ async function dataUrlToBlob(dataUrl) {
   return await res.blob();
 }
 
-async function serializeTrade(trade, includeImages) {
-  const copy = { ...trade };
-  if (includeImages) {
-    copy.screenshots = {
-      before: trade.screenshots?.before ? { ...trade.screenshots.before, dataUrl: await blobToDataUrl(trade.screenshots.before.blob) } : null,
-      after: trade.screenshots?.after ? { ...trade.screenshots.after, dataUrl: await blobToDataUrl(trade.screenshots.after.blob) } : null
-    };
-    if (copy.screenshots.before) delete copy.screenshots.before.blob;
-    if (copy.screenshots.after) delete copy.screenshots.after.blob;
-  } else {
-    copy.screenshots = {
-      before: trade.screenshots?.before ? { name: trade.screenshots.before.name || '', type: trade.screenshots.before.type || '', omitted: true } : null,
-      after: trade.screenshots?.after ? { name: trade.screenshots.after.name || '', type: trade.screenshots.after.type || '', omitted: true } : null
+async function serializeScreenshot(shot, includeImages) {
+  if (!shot) return null;
+  if (!includeImages) {
+    return {
+      ...(shot.id ? { id: shot.id } : {}),
+      name: shot.name || '',
+      type: shot.type || '',
+      ...(Number.isFinite(Number(shot.width)) ? { width: shot.width } : {}),
+      ...(Number.isFinite(Number(shot.height)) ? { height: shot.height } : {}),
+      ...(Number.isFinite(Number(shot.size)) ? { size: shot.size } : {}),
+      ...(shot.createdAt ? { createdAt: shot.createdAt } : {}),
+      omitted: true
     };
   }
+  const copy = { ...shot };
+  delete copy.blob;
+  return { ...copy, dataUrl: await blobToDataUrl(shot.blob) };
+}
+
+async function serializeTrade(trade, includeImages) {
+  const copy = { ...trade };
+  copy.screenshots = {
+    before: await serializeScreenshot(trade.screenshots?.before || null, includeImages),
+    after: await serializeScreenshot(trade.screenshots?.after || null, includeImages)
+  };
   return copy;
 }
 
+async function deserializeScreenshot(shot) {
+  if (!shot || typeof shot !== 'object') return null;
+  if (shot.dataUrl) {
+    const blob = await dataUrlToBlob(shot.dataUrl);
+    if (!blob) return null;
+    const { dataUrl, omitted, ...rest } = shot;
+    return { ...rest, blob };
+  }
+  if (shot.blob) return { ...shot };
+  return null;
+}
+
 async function deserializeTrade(trade) {
-  const copy = { ...trade, id: trade.id || uid('trade') };
-  const before = trade.screenshots?.before;
-  const after = trade.screenshots?.after;
+  const copy = migrateTradeRecord({ ...trade, id: trade.id || uid('trade') });
   copy.screenshots = {
-    before: before?.dataUrl ? { name: before.name || 'before', type: before.type || 'image/webp', blob: await dataUrlToBlob(before.dataUrl) } : null,
-    after: after?.dataUrl ? { name: after.name || 'after', type: after.type || 'image/webp', blob: await dataUrlToBlob(after.dataUrl) } : null
+    before: await deserializeScreenshot(trade.screenshots?.before),
+    after: await deserializeScreenshot(trade.screenshots?.after)
   };
   return copy;
 }
 
 export async function exportJSON({ includeImages = true } = {}) {
   const data = await exportAllData();
-  data.trades = await Promise.all(data.trades.map((t) => serializeTrade(t, includeImages)));
+  data.version = 2;
+  data.trades = await Promise.all(data.trades.map((t) => serializeTrade(migrateTradeRecord(t), includeImages)));
   data.includeImages = includeImages;
   data.exportedAt = new Date().toISOString();
+  data.meta = exportMeta(newExportId('json'), data.exportedAt);
   download(`trade-debrief-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(data, null, 2), 'application/json');
   await setMeta('lastBackupAt', data.exportedAt);
+  await setMeta('lastBackupTradeCount', data.trades.length);
   return data.trades.length;
 }
 
 export async function importJSONFile(file, { mode = 'merge' } = {}) {
   const text = await file.text();
-  const payload = JSON.parse(text);
-  if (!payload || typeof payload !== 'object') throw new Error('Invalid backup file.');
+  let payload;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    throw new Error('Invalid backup file: JSON parse failed.');
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid backup file.');
+  if (payload.version !== undefined && payload.version !== 1 && payload.version !== 2) {
+    throw new Error(`Unsupported backup version: ${payload.version}`);
+  }
   const trades = Array.isArray(payload.trades) ? payload.trades : [];
-  payload.trades = await Promise.all(trades.map(deserializeTrade));
-  const result = await importAllData(payload, { mode });
+  const next = { ...payload, trades: await Promise.all(trades.map(deserializeTrade)) };
+  const result = await importAllData(next, { mode });
   return result;
 }
 
 export function exportTradesCSV(trades) {
-  const rows = [['date','pair','direction','lotSize','entry','stopLoss','takeProfit','exit','pnl','rMultiple','session','newsFlag','setup','emotions','mistakes','ruleViolations','notes','source','ticket','accountId']];
+  const exportId = newExportId('csv');
+  const header = [`# Exported from ${appName} by ${tag}`, `# exportId: ${exportId}`];
+  const rows = [['date','closedAt','debriefId','pair','direction','lotSize','entry','stopLoss','takeProfit','exit','pnl','rMultiple','session','newsFlag','setup','emotions','mistakes','ruleViolations','notes','source','ticket','accountId']];
   trades.forEach((t) => {
-    rows.push([t.date || '', t.pair || '', t.direction || '', t.lotSize ?? '', t.entry ?? '', t.stopLoss ?? '', t.takeProfit ?? '', t.exit ?? '', t.pnl ?? '', t.rMultiple ?? '', t.session || '', t.newsFlag || '', t.setup || '', (t.emotions || []).join('|'), (t.mistakes || []).join('|'), (t.ruleViolations || []).join('|'), (t.notes || '').replace(/\n/g, ' '), t.source || '', t.sourceTicket || '', t.accountId || '']);
+    rows.push([t.date || '', t.closedAt || '', t.debriefId || '', t.pair || '', t.direction || '', t.lotSize ?? '', t.entry ?? '', t.stopLoss ?? '', t.takeProfit ?? '', t.exit ?? '', t.pnl ?? '', t.rMultiple ?? '', t.session || '', t.newsFlag || '', t.setup || '', (t.emotions || []).join('|'), (t.mistakes || []).join('|'), (t.ruleViolations || []).join('|'), (t.notes || '').replace(/\n/g, ' '), t.source || '', t.sourceTicket || '', t.accountId || '']);
   });
-  const csv = rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const csv = [...header, ...rows.map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))].join('\n');
   download(`trade-debrief-trades-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv');
 }

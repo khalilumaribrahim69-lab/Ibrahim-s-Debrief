@@ -1,3 +1,4 @@
+/* Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved */
 import { registerRoute, startRouter } from './router.js';
 import { initTheme, watchSystemTheme } from './theme.js';
 import { renderDashboard } from './pages/dashboard.js';
@@ -6,7 +7,12 @@ import { renderNewTrade } from './pages/new-trade.js';
 import { renderReview } from './pages/review.js';
 import { renderSettings } from './pages/settings.js';
 import { getMeta, setMeta, getAllTrades, getSettings, getAccounts, putSettings } from './db.js';
-import { fmtDate } from './utils.js';
+import { fmtDate, isBackupStale } from './utils.js';
+import { maybeShowWelcome } from './welcome.js';
+import { appName, tag, version, buildId, applyBrandMetadata } from './brand.js';
+import { openAbout } from './about.js';
+import { reportInlineStorageError, getStorageEstimate, warnIfStorageHigh } from './storage.js';
+import { runDevSelfCheck } from './self-check.js';
 
 async function ensurePersistence() {
   try {
@@ -31,15 +37,26 @@ function registerRoutes() {
 
 export async function refreshStatusLine() {
   try {
-    const [trades, settings, lastBackupAt, accounts] = await Promise.all([getAllTrades(), getSettings(), getMeta('lastBackupAt'), getAccounts()]);
+    const [trades, settings, lastBackupAt, lastBackupTradeCount, accounts] = await Promise.all([getAllTrades(), getSettings(), getMeta('lastBackupAt'), getMeta('lastBackupTradeCount'), getAccounts()]);
     const count = trades.length;
     const tradesEl = document.getElementById('statusTrades');
     const backupEl = document.getElementById('statusBackup');
     const themeEl = document.getElementById('statusTheme');
     const accountEl = document.getElementById('statusAccount');
     const active = accounts.find((a) => String(a.id) === String(settings.activeAccountId));
+    const stale = isBackupStale({ tradesCount: count, lastBackupAt, lastBackupTradeCount });
     if (tradesEl) tradesEl.textContent = `trades: ${count}`;
-    if (backupEl) backupEl.textContent = `last backup: ${lastBackupAt ? fmtDate(lastBackupAt).toLowerCase() : 'never'}`;
+    if (backupEl) {
+      const label = lastBackupAt ? fmtDate(lastBackupAt).toLowerCase() : 'never';
+      backupEl.textContent = stale ? `backup: ${label} (needed)` : `last backup: ${label}`;
+      backupEl.classList.toggle('is-warn', stale);
+      backupEl.classList.toggle('status-link', stale);
+      backupEl.title = stale ? 'backup recommended — open settings' : '';
+      backupEl.onclick = stale ? () => { window.location.hash = '#/settings'; } : null;
+      backupEl.setAttribute('role', stale ? 'link' : '');
+      backupEl.tabIndex = stale ? 0 : -1;
+      backupEl.onkeydown = stale ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); window.location.hash = '#/settings'; } } : null;
+    }
     if (themeEl) themeEl.textContent = `theme: ${(settings.theme || document.documentElement.dataset.theme || 'dark').toLowerCase()}`;
     if (accountEl) accountEl.textContent = active ? `account: ${active.name.toLowerCase()} (${(active.currency||'USD').toUpperCase()})` : 'account: all';
   } catch {
@@ -58,15 +75,46 @@ export async function refreshAccountSwitcher() {
   } catch {}
 }
 
-function registerServiceWorker() {
+async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
+  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+  if (window.location.protocol !== 'https:' && !isLocal) return;
+  if (isLocal) {
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+      if (regs.length && window.caches) {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((k) => k.startsWith('debrief-')).map((k) => caches.delete(k)));
+      }
+    } catch {}
+    return; // avoid stale-cache surprises during local development
+  }
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });
 }
 
+function dismissSplashThen(fn) {
+  const splash = document.getElementById('splash');
+  if (!splash) { fn(); return; }
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    splash.remove();
+    fn();
+  };
+  splash.addEventListener('animationend', (e) => { if (e.animationName === 'splash-out') finish(); }, { once: true });
+  window.setTimeout(finish, 3600);
+}
+
 async function init() {
+  applyBrandMetadata();
+  console.log(`${appName} · ${tag} · v${version} · ${buildId}`);
   await initTheme();
+  reportInlineStorageError();
+  void getStorageEstimate().then(warnIfStorageHigh);
   watchSystemTheme();
   registerRoutes();
   startRouter();
@@ -74,6 +122,10 @@ async function init() {
   registerServiceWorker();
   await refreshAccountSwitcher();
   await refreshStatusLine();
+  void runDevSelfCheck();
+  dismissSplashThen(() => { maybeShowWelcome().catch(() => {}); });
+  const brandFooter = document.getElementById('brandFooter');
+  if (brandFooter) brandFooter.addEventListener('click', openAbout);
   const switcher = document.getElementById('accountSwitcher');
   if (switcher) switcher.addEventListener('change', async () => {
     try {
@@ -87,6 +139,7 @@ async function init() {
   });
   window.addEventListener('hashchange', () => { refreshStatusLine().catch(console.error); refreshAccountSwitcher().catch(console.error); });
   window.addEventListener('debrief:data-changed', () => { refreshStatusLine().catch(console.error); refreshAccountSwitcher().catch(console.error); });
+  window.addEventListener('debrief:profile-changed', () => { window.dispatchEvent(new HashChangeEvent('hashchange')); });
 }
 
 window.addEventListener('error', (e) => {
