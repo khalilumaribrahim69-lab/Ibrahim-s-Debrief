@@ -1,0 +1,147 @@
+<!-- Trade Debrief · Ibrahim's Lab · © 2026 Ibrahim Umar · All rights reserved -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#0B0D11">
+  <meta name="apple-mobile-web-app-title" content="">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="build-id" content="">
+  <meta property="og:site_name" content="">
+  <meta property="og:title" content="">
+  <meta property="og:description" content="">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="">
+  <meta name="twitter:description" content="">
+  <title></title>
+  <link rel="icon" href="data:,">
+  <link rel="manifest" href="./manifest.webmanifest?v=26">
+  <link rel="apple-touch-icon" href="./assets/icons/apple-touch-icon-v26.png">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('debrief_theme') || 'dark';
+        if (t !== 'light' && t !== 'dark' && t !== 'system') t = 'dark';
+        var resolved = t === 'system'
+          ? (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+          : t;
+        document.documentElement.dataset.theme = resolved;
+        document.documentElement.dataset.themePreference = t;
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute('content', resolved === 'light' ? '#F4F5F7' : '#0B0D11');
+      } catch (e) {
+        window.__debriefLocalStorageError = true;
+      }
+    })();
+  </script>
+  <link rel="preload" href="./assets/fonts/JetBrainsMono-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/fonts/Inter-latin-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./assets/fonts/fonts.css">
+  <link rel="stylesheet" href="./css/tokens.css">
+  <link rel="stylesheet" href="./css/base.css">
+  <link rel="stylesheet" href="./css/components.css">
+</head>
+<body>
+  <div class="app" id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">TD</div>
+        <div class="brand-name">trade debrief</div>
+      </div>
+      <div class="sidebar-account">
+        <label class="field-label" for="accountSwitcher">account</label>
+        <select class="select" id="accountSwitcher"></select>
+      </div>
+      <nav class="nav" aria-label="Primary">
+        <a class="nav-link" href="#/dashboard" data-route="dashboard"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">dashboard</span></a>
+        <a class="nav-link" href="#/trades" data-route="trades"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">trade history</span></a>
+        <a class="nav-link" href="#/system" data-route="system"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">system</span></a>
+        <a class="nav-link" href="#/unexecuted-ideas" data-route="unexecuted-ideas"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">unexecuted ideas</span></a>
+        <a class="nav-link" href="#/review" data-route="review"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">review</span></a>
+        <a class="nav-link" href="#/settings" data-route="settings"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">settings</span></a>
+      </nav>
+    </aside>
+
+    <header class="mobile-topbar" aria-label="Mobile header">
+      <button type="button" class="icon-btn" id="menuToggle" aria-label="Open menu" aria-controls="navDrawer" aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+      </button>
+      <a class="mobile-topbar-brand" href="#/dashboard" aria-label="Trade Debrief home">
+        <span class="brand-mark brand-mark-sm" aria-hidden="true">TD</span>
+        <span class="mobile-topbar-title">trade debrief</span>
+      </a>
+      <div class="mobile-topbar-actions">
+        <button type="button" class="icon-btn" id="mobileCalendarBtn" aria-label="Open calendar" title="calendar">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M8 3.5v4M16 3.5v4M3.5 9.5h17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+        </button>
+        <button type="button" class="account-pill" id="mobileAccountBtn" aria-label="Account" title="account">
+          <span class="account-pill-dot" aria-hidden="true"></span>
+          <span class="account-pill-text" id="mobileAccountLabel">account</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="nav-drawer-overlay" id="navDrawerOverlay" aria-hidden="true">
+      <aside class="nav-drawer" id="navDrawer" role="dialog" aria-modal="true" aria-label="Menu">
+        <div class="nav-drawer-head">
+          <div class="brand">
+            <div class="brand-mark" aria-hidden="true">TD</div>
+            <div class="brand-name">trade debrief</div>
+          </div>
+          <button type="button" class="icon-btn" id="menuClose" aria-label="Close menu">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+        <div class="nav-drawer-account">
+          <label class="field-label" for="mobileAccountSwitcher">trading account</label>
+          <select class="select" id="mobileAccountSwitcher"></select>
+        </div>
+        <div class="nav-drawer-auth" id="authBlock">
+          <div class="field-label">sync account</div>
+          <div class="auth-row">
+            <button type="button" class="btn btn-secondary btn-sm" id="authSignInBtn">sign in</button>
+            <span class="auth-status" id="authStatus">local only</span>
+          </div>
+        </div>
+        <nav class="nav nav-drawer-nav" aria-label="Primary">
+          <a class="nav-link" href="#/dashboard" data-route="dashboard"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">dashboard</span></a>
+          <a class="nav-link" href="#/trades" data-route="trades"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">trade history</span></a>
+          <a class="nav-link" href="#/system" data-route="system"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">system</span></a>
+          <a class="nav-link" href="#/unexecuted-ideas" data-route="unexecuted-ideas"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">unexecuted ideas</span></a>
+          <a class="nav-link" href="#/review" data-route="review"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">review</span></a>
+          <a class="nav-link" href="#/settings" data-route="settings"><span class="nav-prefix" aria-hidden="true">&gt;</span><span class="nav-label">settings</span></a>
+        </nav>
+      </aside>
+    </div>
+
+    <main class="main">
+      <div class="page" id="page"></div>
+    </main>
+    <footer class="status-line" id="statusLine" aria-label="Status">
+      <span class="status-item" id="statusTrades">trades: 0</span>
+      <span class="status-item" id="statusAccount">account: all</span>
+      <span class="status-item" id="statusBackup">last backup: never</span>
+      <span class="status-item" id="statusTheme">theme: dark</span>
+      <button type="button" class="status-item brand-footer" id="brandFooter"></button>
+    </footer>
+  </div>
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+  <div class="splash" id="splash" aria-hidden="true">
+    <div class="splash-inner">
+      <div class="splash-mark" aria-hidden="true">TD</div>
+      <div class="splash-wordmark">
+        <div class="splash-name">trade debrief</div>
+      </div>
+    </div>
+  </div>
+  <script type="module" src="./js/app.js"></script>
+  <script>
+    if (location.protocol === 'file:') {
+      var p = document.getElementById('page');
+      if (p) p.innerHTML = '<div class="card card-pad" style="max-width:720px;margin:40px auto"><div class="card-title" style="margin-bottom:8px">Local server required</div><p class="muted" style="margin-bottom:12px">This app uses ES modules and cannot run from a file:// URL. Start the local server in this folder, then open localhost.</p><p class="num muted" style="margin-bottom:8px">node serve.mjs</p><p class="muted" style="margin:0">Then open <span class="num">http://127.0.0.1:8765/</span></p></div>';
+    }
+  </script>
+</body>
+</html>
